@@ -1,0 +1,61 @@
+[package]
+name = "lumina-package"
+version = "0.1.0"
+edition = "2024"
+authors = ["Lumina Contributors"]
+description = "Build, bundle, sign, and distribute Lumina applications for every platform"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/example/lumina-package"
+keywords = ["packaging", "distribution", "bundling", "installer", "lumina"]
+categories = ["development-tools", "command-line-utilities"]
+rust-version = "1.88"
+
+[[bin]]
+name = "lumina-package"
+path = "src/main.rs"
+
+[lib]
+name = "lumina_package"
+path = "src/lib.rs"
+
+[dependencies]
+# CLI
+clap = { version = "4", features = ["derive"] }
+
+# Configuration
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+
+# Template rendering (Info.plist, .desktop files, manifests)
+minijinja = "2"
+
+# File operations
+fs_extra = "1.3"
+walkdir = "2"
+zip = "2"
+
+# Logging
+env_logger = "0.11"
+log = "0.4"
+
+# Process execution
+which = "7"
+
+# Platform detection
+cfg-if = "1"
+
+# Error handling
+thiserror = "2"
+anyhow = "1"
+
+# Checksums for asset integrity
+sha2 = "0.10"
+hex = "0.4"
+
+# TOML writing for generated configs
+toml_edit = "0.22"
+
+[dev-dependencies]
+tempfile = "3"
+assert_cmd = "2"
+predicates = "3"
