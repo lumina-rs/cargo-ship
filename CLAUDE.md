@@ -2,30 +2,43 @@
 
 lumina-package builds, bundles, signs, and distributes Lumina applications (and any Rust GUI app) for macOS, Windows, Linux, and WASM.
 
-## What This Crate Does
+## Key Design Decision
 
-It's the bridge between `cargo build` and a real distributable application — .app bundles, DMGs, NSIS/MSI installers, .deb/.rpm packages, AppImages, and WASM bundles.
+**cargo-packager is the bundling engine.** We use it as a library dependency for all platform-specific bundling logic (.app, .dmg, NSIS, MSI, .deb, AppImage). We do NOT reimplement that code. lumina-package is an orchestration layer that adds the full pipeline around it.
+
+## What We Build vs What cargo-packager Handles
+
+**cargo-packager handles:** .app bundle structure, Info.plist, DMG creation, NSIS script generation, WiX MSI, .deb archives, AppImage — all the tedious platform-specific bundling.
+
+**We handle:**
+- `Lumina.toml` config → `cargo_packager::Config` mapping
+- Compilation orchestration (`cargo build` with correct targets)
+- macOS universal binaries (`lipo -create`)
+- Icon generation from single PNG (image crate)
+- WASM/PWA pipeline (Trunk, wasm-opt, manifest.json, service worker)
+- CI workflow template generation
+- Full pipeline orchestration (compile → icons → bundle → sign → package)
+- Library API for lumina-builder integration
 
 ## Architecture
 
-- **CLI** (`src/main.rs`): clap-based with subcommands (`init`, `build`, `compile`, `bundle`, `sign`, `notarize`, `package`)
-- **Library** (`src/lib.rs`): Programmatic API for lumina-builder integration
-- **Config** (`src/config.rs`): Reads `Lumina.toml` or `[package.metadata.lumina]` from Cargo.toml
-- **Templates**: Minijinja templates for Info.plist, .desktop files, NSIS scripts, etc.
+- **CLI** (`src/main.rs`): clap-based subcommands
+- **Library** (`src/lib.rs`): Programmatic API for lumina-builder
+- **Config** (`src/config.rs`): Lumina.toml types + mapping to cargo-packager Config
 
-## Key Principles
+## Principles
 
-1. **Orchestrate, don't reinvent.** Call platform tools (`codesign`, `notarytool`, `hdiutil`, `signtool`, `dpkg-deb`, `rpmbuild`, `appimagetool`, `trunk`) rather than reimplementing their logic. Fall back to pure-Rust alternatives when platform tools aren't available (cross-compilation).
-2. **One config file.** `Lumina.toml` declares everything. No separate scripts for signing, notarization, or icon generation.
-3. **CI-first credentials.** Signing identities and passwords come from environment variables in CI. Config file values are for local development convenience.
-4. **Framework-agnostic core.** The packaging pipeline works for any Rust binary. Lumina-specific features (theme bundling) are additive.
+1. **Orchestrate, don't reinvent.** cargo-packager solved bundling. We solve the pipeline around it.
+2. **One config file.** Lumina.toml declares everything — compilation, icons, bundling, signing, assets, web targets.
+3. **CI-first credentials.** Environment variables override config for signing/notarization.
+4. **Framework-agnostic core.** Works for any Rust binary; Lumina-specific features are additive.
 
 ## Development
 
 ```bash
-cargo test                # Unit tests
-cargo run -- init         # Test init command
-cargo run -- build        # Test full pipeline
+cargo check                # Type check
+cargo test                 # Unit tests
+cargo run -- --help        # CLI help
 ```
 
 ## Related Crates
@@ -35,6 +48,7 @@ cargo run -- build        # Test full pipeline
 | lumina | `<workspace>/lumina` | Rendering engine |
 | lumina-ui | `<workspace>/lumina-ui` | Widget toolkit |
 | lumina-builder | `<workspace>/lumina-builder` | Visual UI builder (calls lumina-package as library) |
+| cargo-packager | crates.io dependency | Bundling engine |
 
 ## Implementation Plan
 

@@ -13,19 +13,37 @@ The hardest part of shipping a desktop application isn't writing the code — it
 ## What It Does
 
 ```
-cargo build --release
-    ↓
-lumina-package
+lumina-package build
     ↓
 ┌─────────────────────────────────────────────────────┐
 │  macOS:    MyApp.dmg (universal, signed, notarized) │
 │  Windows:  MyApp-setup.exe (NSIS, signed)           │
-│  Linux:    myapp.deb, myapp.rpm, MyApp.AppImage     │
+│  Linux:    myapp.deb, MyApp.AppImage                │
 │  Web:      dist/ (WASM, optimized, PWA-ready)       │
 └─────────────────────────────────────────────────────┘
 ```
 
 One configuration file. One command. Platform-appropriate output.
+
+## Built on cargo-packager
+
+The bundling engine is [cargo-packager](https://github.com/crabnebula-dev/cargo-packager) — extracted from Tauri's bundler, battle-tested across 83 releases, with support for macOS (.app, .dmg), Windows (NSIS, MSI), and Linux (.deb, AppImage). We use it as a library, not a fork.
+
+`lumina-package` adds what cargo-packager doesn't cover:
+
+| Feature | cargo-packager | lumina-package |
+|---------|---------------|----------------|
+| .app, .dmg, NSIS, MSI, .deb, AppImage | Yes | Yes (via cargo-packager) |
+| macOS universal binaries (`lipo`) | No | Yes |
+| Icon generation from single PNG | No | Yes |
+| Full pipeline (compile → bundle → sign → distribute) | No (bundle only) | Yes |
+| WASM / PWA targets | No | Yes |
+| .rpm, Flatpak | No | Planned |
+| CI workflow generation | No | Yes |
+| Lumina.toml unified config | No | Yes |
+| Builder integration (library API) | N/A | Yes |
+
+If cargo-packager alone covers your needs, use it directly — it's excellent. `lumina-package` wraps it to provide the full pipeline from source to distributable artifact.
 
 ## Quick Start
 
@@ -55,7 +73,7 @@ homepage = "https://example.com"
 [icon]
 # Provide one high-res source; lumina-package generates all required sizes
 source = "assets/icon-1024.png"
-# Optional: provide a .icns or .ico directly to skip generation
+# Optional: provide platform-specific icons to skip generation
 # macos = "assets/icon.icns"
 # windows = "assets/icon.ico"
 
@@ -76,13 +94,8 @@ universal_binary = true
 
 [linux]
 formats = ["deb", "appimage"]
-# formats = ["deb", "rpm", "appimage", "flatpak"]
 desktop_category = "Utility"
 # dependencies = ["libc6", "libgcc-s1"]
-
-[linux.flatpak]
-runtime = "org.freedesktop.Platform//24.08"
-# permissions = ["--share=ipc", "--socket=wayland", "--device=dri"]
 
 [web]
 # Build tool — "trunk" or "manual"
@@ -113,7 +126,7 @@ lumina-package build --target web
 
 ## The Full Pipeline
 
-Each platform has a multi-step pipeline. `lumina-package build` runs all applicable steps. Individual steps can also be run on their own.
+`lumina-package build` runs every step. Individual steps can also be run on their own.
 
 ### macOS
 
@@ -121,47 +134,51 @@ Each platform has a multi-step pipeline. `lumina-package build` runs all applica
 |------|---------|-------------|
 | **Compile** | `lumina-package compile --target macos` | `cargo build --release` for both `aarch64-apple-darwin` and `x86_64-apple-darwin` |
 | **Universal** | `lumina-package universal` | `lipo -create` to merge both architectures into one binary |
-| **Bundle** | `lumina-package bundle --target macos` | Create `MyApp.app` with `Info.plist`, icon, and binary |
+| **Icons** | (automatic) | Generate `.icns` from source PNG if needed |
+| **Bundle** | `lumina-package bundle --target macos` | Create `MyApp.app` via cargo-packager (Info.plist, icon, binary, assets) |
 | **Sign** | `lumina-package sign --target macos` | `codesign` with hardened runtime and entitlements |
 | **Notarize** | `lumina-package notarize` | Submit to Apple via `notarytool`, wait, staple ticket |
-| **Package** | `lumina-package package --target macos` | Create `.dmg` disk image via `hdiutil` |
-
-Result: `dist/MyApp-0.1.0-universal.dmg` — signed, notarized, ready to distribute.
+| **Package** | `lumina-package package --target macos` | Create `.dmg` via cargo-packager |
 
 ### Windows
 
 | Step | Command | What it does |
 |------|---------|-------------|
 | **Compile** | `lumina-package compile --target windows` | `cargo build --release --target x86_64-pc-windows-msvc` |
-| **Bundle** | `lumina-package bundle --target windows` | Assemble binary + assets + icon into staging directory |
-| **Installer** | `lumina-package installer` | Generate NSIS `.exe` or WiX `.msi` installer |
+| **Icons** | (automatic) | Generate `.ico` from source PNG if needed |
+| **Bundle + Install** | `lumina-package bundle --target windows` | Generate NSIS `.exe` or WiX `.msi` via cargo-packager |
 | **Sign** | `lumina-package sign --target windows` | `signtool` with SHA-256 and RFC 3161 timestamp |
-
-Result: `dist/MyApp-0.1.0-setup.exe` — signed installer with proper uninstall support.
 
 ### Linux
 
 | Step | Command | What it does |
 |------|---------|-------------|
 | **Compile** | `lumina-package compile --target linux` | `cargo build --release` |
-| **Bundle** | `lumina-package bundle --target linux` | Stage binary + .desktop file + icons at correct FHS paths |
-| **Package** | `lumina-package package --target linux` | Build .deb, .rpm, AppImage, Flatpak — whichever formats are configured |
-
-Result: `dist/myapp_0.1.0_amd64.deb`, `dist/MyApp-0.1.0-x86_64.AppImage`, etc.
+| **Icons** | (automatic) | Generate hicolor PNGs from source PNG |
+| **Package** | `lumina-package package --target linux` | Build .deb, AppImage via cargo-packager |
 
 ### Web (WASM)
 
 | Step | Command | What it does |
 |------|---------|-------------|
-| **Compile** | `lumina-package compile --target web` | `trunk build --release` (or manual wasm-pack + wasm-opt) |
+| **Compile** | `lumina-package compile --target web` | `trunk build --release` or manual wasm-bindgen pipeline |
 | **Optimize** | (automatic) | `wasm-opt -Oz`, asset hashing, gzip pre-compression |
 | **PWA** | (automatic if configured) | Generate `manifest.json` and service worker |
 
-Result: `dist/web/` — deployable static files.
+## Icon Generation
+
+Provide one high-resolution PNG (1024x1024 recommended) and `lumina-package` generates everything each platform needs:
+
+- **macOS**: `.icns` with 16, 32, 64, 128, 256, 512, 1024px variants (plus @2x)
+- **Windows**: `.ico` with 16, 32, 48, 256px variants
+- **Linux**: PNGs at 16, 32, 48, 64, 128, 256, 512px installed in `hicolor` icon theme paths
+- **Web**: 192px and 512px PNGs for PWA manifest, plus favicon
+
+Generated icons are cached based on source PNG hash. Provide pre-built `.icns` or `.ico` files to skip generation.
 
 ## Asset Bundling
 
-Lumina applications often include theme files, fonts, and icons. `lumina-package` handles these automatically:
+Lumina applications often include theme files, fonts, and icons:
 
 ```toml
 [assets]
@@ -174,22 +191,13 @@ files = [
 
 Assets are placed in platform-appropriate locations:
 - **macOS**: `MyApp.app/Contents/Resources/`
-- **Windows**: alongside the executable or in `%LOCALAPPDATA%`
+- **Windows**: alongside the executable
 - **Linux**: `/usr/share/my-app/`
 - **Web**: hashed filenames in `dist/`
 
-## Icon Generation
-
-Provide one high-resolution PNG (1024x1024 recommended) and `lumina-package` generates everything each platform needs:
-
-- **macOS**: `.icns` with 16, 32, 64, 128, 256, 512, 1024px variants (plus @2x)
-- **Windows**: `.ico` with 16, 32, 48, 256px variants
-- **Linux**: PNGs at 16, 32, 48, 64, 128, 256, 512px installed in `hicolor` icon theme paths
-- **Web**: 192px and 512px PNGs for PWA manifest, plus favicon
-
 ## CI Integration
 
-`lumina-package` is designed to run in CI without interactive prompts. Signing credentials come from environment variables:
+`lumina-package` runs in CI without interactive prompts. Signing credentials come from environment variables:
 
 ```yaml
 # GitHub Actions example
@@ -224,47 +232,32 @@ jobs:
       - run: lumina-package build --target linux
 ```
 
+Generate these workflow files automatically:
+
+```bash
+lumina-package ci github   # Creates .github/workflows/release.yml
+```
+
 ## Not Just for Lumina
 
-`lumina-package` reads standard Cargo.toml metadata and works with any Rust binary crate. If you're building with egui, iced, Slint, or even a CLI tool, it works the same way. The Lumina-specific features (theme file bundling, builder integration) are additive — the core packaging pipeline is framework-agnostic.
-
-## Why Not cargo-packager?
-
-[cargo-packager](https://github.com/crabnebula-dev/cargo-packager) (extracted from Tauri's bundler) covers similar ground. It's a reasonable choice. We built `lumina-package` because:
-
-- **Full pipeline, not just bundling.** cargo-packager creates bundles but doesn't handle compilation, universal binaries, code signing, notarization, or WASM optimization. `lumina-package` runs the entire pipeline from source to distributable artifact.
-- **One config file.** No separate signing scripts, no CI-specific workarounds, no manual `lipo` invocations. Everything is declared in `Lumina.toml`.
-- **Icon generation built in.** One source PNG → all platform icon formats. No external tools needed.
-- **WASM as a first-class target.** Web deployment isn't an afterthought — it's `lumina-package build --target web`.
-- **Designed for AI workflows.** The config format is structured data with obvious semantics. An LLM can generate a valid `Lumina.toml` from a project description. lumina-builder can invoke the packaging library directly.
-
-If cargo-packager already works for your project, use it. Both tools exist to solve the same real problem.
+`lumina-package` works with any Rust binary crate. If you're building with egui, iced, Slint, or a CLI tool, it works the same way. The Lumina-specific features (theme file bundling, builder integration) are additive — the core pipeline is framework-agnostic.
 
 ## Architecture
 
 ```
-lumina-package (CLI)
+lumina-package
     │
-    ├── config/        Read Lumina.toml or Cargo.toml metadata
-    ├── compile/       Invoke cargo build for target triples
-    ├── icon/          Resize, convert PNG → .icns / .ico / hicolor PNGs
-    ├── bundle/        Assemble platform bundle structures
-    │   ├── macos      .app with Info.plist
-    │   ├── windows    Staging directory with manifest
-    │   ├── linux      FHS-compliant directory tree
-    │   └── web        Static file directory
-    ├── sign/          Platform code signing
-    │   ├── macos      codesign + notarytool
-    │   └── windows    signtool
-    ├── package/       Final artifact creation
-    │   ├── macos      .dmg via hdiutil
-    │   ├── windows    .exe (NSIS) or .msi (WiX)
-    │   ├── linux      .deb, .rpm, .AppImage, .flatpak
-    │   └── web        wasm-opt, PWA manifest, service worker
-    └── ci/            Environment variable credential resolution
+    ├── config/         Lumina.toml parsing → cargo-packager Config mapping
+    ├── compile/        cargo build orchestration, universal binary (lipo)
+    ├── icon/           PNG → .icns / .ico / hicolor (image crate)
+    ├── bundle/         Delegates to cargo-packager for .app, NSIS, MSI, .deb, AppImage
+    ├── sign/           macOS codesign + notarytool, Windows signtool
+    ├── web/            WASM pipeline: trunk / wasm-bindgen / wasm-opt / PWA
+    ├── ci/             CI workflow template generation
+    └── pipeline/       Full build orchestration + library API for lumina-builder
 ```
 
-Each module is independently usable as a library. lumina-builder calls into `bundle` and `package` directly for its "Export → Distribute" workflow.
+The key insight: cargo-packager handles the hardest platform-specific bundling logic (NSIS script generation, .deb archive construction, .app directory layout, DMG creation). We don't reimplement any of that. We orchestrate the full pipeline around it and fill the gaps it doesn't cover.
 
 ## License
 
