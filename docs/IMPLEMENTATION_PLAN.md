@@ -190,6 +190,62 @@ This phase is primarily **integration code** — constructing `cargo_packager::C
 - [ ] **Programmatic config**: `ShipConfig` can be constructed in code without reading any files
 - [ ] **Tests**: Full pipeline dry-run verification
 
+## Phase 9: GUI
+**Status**: Planned (after CLI pipeline is proven)
+**Goal**: Visual Ship.toml editor and pipeline runner — built with Lumina + lumina-ui.
+
+A standalone GUI app for developers who'd rather click than type. Not a replacement for the CLI (which remains the primary interface and the CI path), but a visual shell over the same `cargo_ship` library API.
+
+### Scope
+
+The GUI does exactly four things:
+1. Open a Rust project
+2. Edit its `Ship.toml` (or scaffold one)
+3. Run the pipeline with a progress bar
+4. Show the output artifacts
+
+It does **not** do project scaffolding, dependency management, code editing, or anything that would make it an IDE. It stays utilitarian and simple.
+
+### Architecture
+
+```
+cargo-ship (workspace)
+├── cargo_ship          (library — config, pipeline, hooks, errors)
+├── cargo-ship          (CLI binary — thin wrapper)
+└── cargo-ship-gui      (GUI binary — Ship.toml editor + pipeline runner)
+    ├── lumina           (rendering)
+    └── lumina-ui        (widgets)
+```
+
+The GUI reads/writes `Ship.toml` — unlike lumina-builder (which constructs config programmatically), the GUI is the visual editor for the config file. This keeps CLI and GUI in sync through the file.
+
+### Screens
+
+- [ ] **Project picker**: recent projects list, "Open folder" button, drag-and-drop a Cargo project directory
+- [ ] **Config editor**: tabbed panel mapping 1:1 to Ship.toml sections
+  - General: name, version, identifier, description, formats
+  - Icons: source PNG preview with drag-to-replace, passthrough .icns/.ico fields
+  - macOS: universal binary toggle, minimum version, signing identity, entitlements, notarization
+  - Windows: installer type (NSIS/MSI), certificate, timestamp URL
+  - Linux: format checkboxes (deb/AppImage), dependencies, desktop category
+  - Web: Trunk toggle, wasm-opt, PWA settings
+  - Hooks: list editor for each stage, platform-specific overrides
+- [ ] **Build view**: platform selector, "Ship" button, stage progress bar, streaming log panel, cancel button
+- [ ] **Output view**: artifact list with format, size, path — Reveal / Open actions
+
+### Implementation
+
+- [ ] **Ship.toml round-trip**: read with `toml`, write with `toml_edit` to preserve formatting and comments
+- [ ] **Pipeline integration**: `ShipPipeline::new(config).on_progress(|e| update_ui(e)).run(platform)`
+- [ ] **Build on separate thread**: pipeline runs off the UI thread, events sent via channel to drive progress widgets
+- [ ] **Error display**: `ShipError` variants mapped to actionable dialogs (e.g. "codesign not found — install Xcode Command Line Tools")
+- [ ] **Config validation**: real-time feedback as the user edits (e.g. warn if identifier is missing, highlight invalid paths)
+- [ ] **Tests**: Config round-trip (read → edit → write preserves structure), mock pipeline dry-run
+
+### Dog-fooding
+
+The cargo-ship GUI is itself a Lumina app, packaged with cargo-ship. This makes it a real-world proof-of-concept for the entire Lumina stack: lumina (rendering) → lumina-ui (widgets) → cargo-ship (packaging) → distributable app.
+
 ## Priority Order
 
 Implementation order driven by practical value:
@@ -205,7 +261,8 @@ Implementation order driven by practical value:
 9. **Phase 5** (WASM/PWA) — web distribution
 10. **Phase 7** (CI templates) — high leverage, moderate effort
 11. **Phase 6** (rpm, Flatpak) — Linux format breadth
-12. **Phase 8** (Builder integration) — after lumina-builder exists
+12. **Phase 8** (Library API) — after CLI pipeline is proven
+13. **Phase 9** (GUI) — after library API is stable, dog-food for Lumina stack
 
 ---
 
