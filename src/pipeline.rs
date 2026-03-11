@@ -1,0 +1,308 @@
+//! Pipeline orchestration — the core of cargo-ship.
+//!
+//! [`ShipPipeline`] is the programmatic API for running the full
+//! compile → icons → bundle → sign → package pipeline. It can be driven
+//! from the CLI (`cargo ship build`) or embedded as a library in tools
+//! like lumina-builder.
+//!
+//! # CLI usage (internal)
+//!
+//! The CLI constructs a [`ShipPipeline`] from a parsed [`ShipConfig`] and
+//! calls [`ShipPipeline::run`].
+//!
+//! # Library usage
+//!
+//! ```rust,no_run
+//! use cargo_ship::config::{ShipConfig, Platform};
+//! use cargo_ship::pipeline::{ShipPipeline, PipelineEvent};
+//!
+//! let config = ShipConfig { /* ... */ };
+//!
+//! let outputs = ShipPipeline::new(config)
+//!     .project_dir("/path/to/my-app")
+//!     .on_progress(|event| {
+//!         println!("{event}");
+//!     })
+//!     .run(Platform::Macos)?;
+//!
+//! for output in &outputs {
+//!     println!("Built: {} ({})", output.path.display(), output.format);
+//! }
+//! # Ok::<(), cargo_ship::error::ShipError>(())
+//! ```
+
+use crate::config::{HookStage, Platform, ShipConfig};
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+// ---------------------------------------------------------------------------
+// Pipeline
+// ---------------------------------------------------------------------------
+
+/// The main pipeline orchestrator.
+///
+/// Constructed from a [`ShipConfig`], optionally configured with a project
+/// directory and progress callback, then executed with [`run`](Self::run).
+pub struct ShipPipeline {
+    config: ShipConfig,
+    project_dir: Option<PathBuf>,
+    progress: Option<Arc<dyn Fn(PipelineEvent) + Send + Sync>>,
+}
+
+impl ShipPipeline {
+    /// Create a new pipeline from the given config.
+    ///
+    /// The config can be loaded from `Ship.toml` or constructed
+    /// programmatically — no file on disk is required.
+    pub fn new(config: ShipConfig) -> Self {
+        Self {
+            config,
+            project_dir: None,
+            progress: None,
+        }
+    }
+
+    /// Set the project directory.
+    ///
+    /// This is the root of the Rust crate to build — the directory
+    /// containing `Cargo.toml`. Defaults to the current working directory.
+    pub fn project_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.project_dir = Some(dir.into());
+        self
+    }
+
+    /// Register a progress callback.
+    ///
+    /// Called at each stage transition and on significant events (hook
+    /// execution, subprocess output, etc.). Build tools use this to
+    /// drive progress bars and log panels.
+    pub fn on_progress<F>(mut self, cb: F) -> Self
+    where
+        F: Fn(PipelineEvent) + Send + Sync + 'static,
+    {
+        self.progress = Some(Arc::new(cb));
+        self
+    }
+
+    /// Run the full pipeline for the given platform.
+    ///
+    /// Executes: compile → post-compile hooks → icons → pre-bundle hooks
+    /// → bundle → post-bundle hooks → sign → post-sign hooks → package
+    /// → post-package hooks.
+    ///
+    /// Returns the list of artifacts produced.
+    pub fn run(&self, _platform: Platform) -> Result<Vec<PackageOutput>, crate::error::ShipError> {
+        // TODO: implement pipeline stages
+        // Each stage:
+        //   1. Execute the stage work
+        //   2. Emit PipelineEvent::StageCompleted
+        //   3. Run hooks for the stage transition
+        //   4. Emit PipelineEvent::HookStarted / HookCompleted for each hook
+        let _ = &self.config;
+        let _ = &self.project_dir;
+        todo!("pipeline execution not yet implemented")
+    }
+
+    /// Dry-run: return the steps that *would* execute without running anything.
+    ///
+    /// Useful for previewing the pipeline, debugging config, and testing.
+    /// Build tools can use this to show a preview before the user commits.
+    pub fn dry_run(&self, platform: Platform) -> Vec<PipelineStep> {
+        let mut steps = Vec::new();
+
+        steps.push(PipelineStep {
+            stage: Stage::Compile,
+            description: "Compile with cargo build".into(),
+            hooks_after: self.config.hooks.resolve(HookStage::PostCompile, platform).to_vec(),
+        });
+
+        steps.push(PipelineStep {
+            stage: Stage::Icons,
+            description: "Generate platform icons from source PNG".into(),
+            hooks_after: Vec::new(),
+        });
+
+        steps.push(PipelineStep {
+            stage: Stage::Bundle,
+            description: format!("Bundle for {}", platform.as_str()),
+            hooks_after: self.config.hooks.resolve(HookStage::PostBundle, platform).to_vec(),
+        });
+
+        steps.push(PipelineStep {
+            stage: Stage::Sign,
+            description: "Code signing".into(),
+            hooks_after: self.config.hooks.resolve(HookStage::PostSign, platform).to_vec(),
+        });
+
+        steps.push(PipelineStep {
+            stage: Stage::Package,
+            description: "Create distributable package".into(),
+            hooks_after: self.config.hooks.resolve(HookStage::PostPackage, platform).to_vec(),
+        });
+
+        steps
+    }
+
+    /// Emit a progress event if a callback is registered.
+    fn emit(&self, event: PipelineEvent) {
+        if let Some(cb) = &self.progress {
+            cb(event);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline stages
+// ---------------------------------------------------------------------------
+
+/// A named pipeline stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Stage {
+    /// `cargo build` (+ universal binary merge on macOS).
+    Compile,
+    /// Icon generation from source PNG.
+    Icons,
+    /// Platform bundle creation (via cargo-packager).
+    Bundle,
+    /// Code signing (codesign / signtool).
+    Sign,
+    /// Final packaging (DMG / NSIS / deb / AppImage).
+    Package,
+}
+
+impl Stage {
+    /// Returns a fractional progress value (0.0–1.0) for UI progress bars.
+    pub fn progress_fraction(self) -> f32 {
+        match self {
+            Stage::Compile => 0.0,
+            Stage::Icons => 0.2,
+            Stage::Bundle => 0.4,
+            Stage::Sign => 0.7,
+            Stage::Package => 0.9,
+        }
+    }
+}
+
+impl fmt::Display for Stage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Stage::Compile => write!(f, "Compiling"),
+            Stage::Icons => write!(f, "Generating icons"),
+            Stage::Bundle => write!(f, "Bundling"),
+            Stage::Sign => write!(f, "Signing"),
+            Stage::Package => write!(f, "Packaging"),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+
+/// Events emitted during pipeline execution.
+///
+/// Consumers (CLI, GUI tools) use these to drive progress indicators,
+/// log panels, and status messages.
+#[derive(Debug, Clone)]
+pub enum PipelineEvent {
+    /// A pipeline stage is starting.
+    StageStarted {
+        /// Which stage is starting.
+        stage: Stage,
+        /// Human-readable description of what's about to happen.
+        message: String,
+    },
+
+    /// A pipeline stage completed successfully.
+    StageCompleted {
+        /// Which stage completed.
+        stage: Stage,
+    },
+
+    /// A user-defined hook is starting.
+    HookStarted {
+        /// Which pipeline transition this hook belongs to.
+        hook_stage: HookStage,
+        /// The command being executed.
+        command: String,
+    },
+
+    /// A user-defined hook completed.
+    HookCompleted {
+        /// Which pipeline transition this hook belongs to.
+        hook_stage: HookStage,
+        /// The command that ran.
+        command: String,
+        /// Exit code (0 = success).
+        exit_code: i32,
+    },
+
+    /// Subprocess output (stdout or stderr) from a build step or hook.
+    Output {
+        /// The line of output.
+        line: String,
+        /// Whether this came from stderr.
+        is_stderr: bool,
+    },
+
+    /// A non-fatal warning.
+    Warning {
+        /// Human-readable warning message.
+        message: String,
+    },
+}
+
+impl fmt::Display for PipelineEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PipelineEvent::StageStarted { stage, .. } => write!(f, "▶ {stage}"),
+            PipelineEvent::StageCompleted { stage } => write!(f, "✓ {stage}"),
+            PipelineEvent::HookStarted { command, .. } => write!(f, "  hook: {command}"),
+            PipelineEvent::HookCompleted { command, exit_code, .. } => {
+                write!(f, "  hook: {command} (exit {exit_code})")
+            }
+            PipelineEvent::Output { line, is_stderr } => {
+                if *is_stderr {
+                    write!(f, "  stderr: {line}")
+                } else {
+                    write!(f, "  {line}")
+                }
+            }
+            PipelineEvent::Warning { message } => write!(f, "  ⚠ {message}"),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Outputs
+// ---------------------------------------------------------------------------
+
+/// A distributable artifact produced by the pipeline.
+#[derive(Debug, Clone)]
+pub struct PackageOutput {
+    /// Absolute path to the artifact on disk.
+    pub path: PathBuf,
+
+    /// Human-readable format name (e.g. "dmg", "nsis", "deb", "appimage").
+    pub format: String,
+
+    /// Platform this artifact targets.
+    pub platform: Platform,
+
+    /// File size in bytes.
+    pub size_bytes: u64,
+}
+
+/// A single step in the pipeline, as returned by [`ShipPipeline::dry_run`].
+#[derive(Debug, Clone)]
+pub struct PipelineStep {
+    /// Which stage this step belongs to.
+    pub stage: Stage,
+
+    /// Human-readable description of what this step does.
+    pub description: String,
+
+    /// Hook commands that would run after this stage.
+    pub hooks_after: Vec<String>,
+}

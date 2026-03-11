@@ -1,21 +1,21 @@
 [package]
-name = "lumina-package"
+name = "cargo-ship"
 version = "0.1.0"
 edition = "2024"
 authors = ["Lumina Contributors"]
-description = "Build, bundle, sign, and distribute Lumina applications for every platform"
+description = "Build, bundle, sign, and distribute Rust applications for every platform"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/example/lumina-package"
-keywords = ["packaging", "distribution", "bundling", "installer", "lumina"]
+repository = "https://github.com/example/cargo-ship"
+keywords = ["packaging", "distribution", "bundling", "installer", "shipping"]
 categories = ["development-tools", "command-line-utilities"]
 rust-version = "1.88"
 
 [[bin]]
-name = "lumina-package"
+name = "cargo-ship"
 path = "src/main.rs"
 
 [lib]
-name = "lumina_package"
+name = "cargo_ship"
 path = "src/lib.rs"
 
 [dependencies]
@@ -46,7 +46,7 @@ which = "7"
 thiserror = "2"
 anyhow = "1"
 
-# TOML writing for generated Lumina.toml
+# TOML writing for generated Ship.toml
 toml_edit = "0.22"
 
 # Checksums for icon caching

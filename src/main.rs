@@ -1,3 +1,3 @@
 fn main() {
-    println!("lumina-package: not yet implemented");
+    println!("cargo-ship: not yet implemented");
 }
