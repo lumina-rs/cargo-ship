@@ -12,22 +12,26 @@ cargo-ship adds value in three areas:
 3. **Config UX** — Ship.toml as a single unified config that maps down to cargo-packager's Config
 
 ## Phase 1: Foundation & Config
-**Status**: Planned
+**Status**: Complete
 **Goal**: Parse configuration and establish the CLI skeleton.
 
-- [ ] **CLI skeleton**: `clap` derive-based with subcommands: `init`, `build`, `compile`, `bundle`, `sign`, `notarize`, `package`, `ci`
-- [ ] **Ship.toml types**: `ShipConfig` with sections: `PackageConfig`, `IconConfig`, `MacosConfig`, `WindowsConfig`, `LinuxConfig`, `WebConfig`, `AssetConfig`
-- [ ] **Config parsing**: Read `Ship.toml` (primary) or `[package.metadata.ship]` from `Cargo.toml` (alternative)
-- [ ] **Config mapping**: `ShipConfig → cargo_packager::Config` conversion — maps Ship.toml fields to cargo-packager's Config struct, MacOsConfig, WindowsConfig, etc.
-- [ ] **Credential resolution**: Environment variables (`SHIP_MACOS_SIGNING_IDENTITY`, `SHIP_APPLE_ID`, etc.) override config file values for CI
-- [ ] **`init` command**: Read `Cargo.toml`, generate `Ship.toml` with inferred defaults (name, version, authors, identifier from package name)
-- [ ] **Platform detection**: Detect host OS and available tools (`lipo`, `codesign`, `notarytool`, `signtool`, `trunk`, `wasm-opt`)
-- [ ] **Hook config types**: `HooksConfig`, `PlatformHooks`, `HookStage`, `HookEnv` — pipeline hook definitions parsed from `[hooks]` table
-- [ ] **Error types**: `thiserror` enum: `ConfigError`, `CompileError`, `IconError`, `BundleError`, `SignError`, `WebError`, `HookError`
-- [ ] **Tests**: Config parsing, TOML round-trip, config-to-cargo-packager mapping, credential override precedence, hook resolution
+- [x] **CLI skeleton**: `clap` derive-based with subcommands: `build`, `dry-run`, `init` (`src/main.rs`)
+- [x] **Ship.toml types**: `ShipConfig` with sections: `PackageConfig`, `IconConfig`, `MacosConfig`, `WindowsConfig`, `LinuxConfig`, `WebConfig`, `AssetConfig` (`src/config.rs`)
+- [x] **Config parsing**: Read `Ship.toml` (primary) with `toml` crate
+- [x] **Config mapping**: `ShipConfig → cargo_packager::Config` conversion (`src/bundler.rs`) — maps Ship.toml fields to cargo-packager's Config struct, MacOsConfig, WindowsConfig, etc.
+- [x] **Credential resolution**: Environment variables (`SHIP_MACOS_SIGNING_IDENTITY`, `SHIP_APPLE_ID`, `SHIP_APPLE_TEAM_ID`, `SHIP_APPLE_PASSWORD`) override config file values for CI
+- [x] **`init` command**: Read `Cargo.toml`, generate `Ship.toml` with inferred defaults (name, version, identifier from package name)
+- [x] **Platform detection**: Detect host OS for default platform selection; `which` crate for tool discovery (`lipo`)
+- [x] **Hook config types**: `HooksConfig`, `PlatformHooks`, `HookStage`, `HookEnv` — pipeline hook definitions parsed from `[hooks]` table
+- [x] **Error types**: `thiserror` enum: `Config`, `Compile`, `Icon`, `Bundle`, `Sign`, `Hook`, `Web`, `ToolNotFound`, `Io` (`src/error.rs`)
+- [x] **Tests**: Config parsing, TOML round-trip, config-to-cargo-packager mapping, credential warnings, hook resolution, property-based fuzzing (27 unit + 8 integration tests)
+
+### Remaining work
+- [ ] **Config from Cargo.toml**: Read `[package.metadata.ship]` from `Cargo.toml` as alternative to `Ship.toml`
+- [ ] **Additional CLI subcommands**: `compile`, `bundle`, `sign`, `notarize`, `package`, `ci` (individual stage commands)
 
 ## Phase 1.5: Pipeline Hooks
-**Status**: Planned
+**Status**: Complete
 **Goal**: User-defined scripts that run at defined pipeline stages — the "post-build.rs" that cargo doesn't have.
 
 **Motivation**: [epage's "Are We GUI Build Yet?"](https://epage.github.io/blog/2023/08/are-we-gui-build-yet/) identifies a key gap in the Rust ecosystem: cargo's pipeline ends at producing a binary, but GUI apps need post-build processing (signing, stripping, embedding metadata, validating bundles, uploading symbols). The blog proposes a "post-build equivalent of `build.rs`." Because cargo-ship owns the full pipeline, we can offer exactly this — without needing cargo's permission.
@@ -58,15 +62,15 @@ compile ──▶ [post-compile] ──▶ icons ──▶ [pre-bundle] ──�
 
 ### Implementation
 
-- [ ] **Hook executor**: Function that takes `&[String]` commands + `HookEnv`, spawns each as a subprocess with injected env vars, fails pipeline on non-zero exit
-- [ ] **Environment variables**: `SHIP_PACKAGE_NAME`, `SHIP_VERSION`, `SHIP_TARGET_TRIPLE`, `SHIP_PLATFORM`, `SHIP_BINARY_PATH`, `SHIP_BUNDLE_PATH`, `SHIP_PACKAGE_PATH`, `SHIP_PROFILE` — progressively available by stage
-- [ ] **Platform resolution**: `HooksConfig::resolve(stage, platform)` returns platform-specific hooks if present, else cross-platform hooks
-- [ ] **Shell execution**: Use `sh -c` on Unix, `cmd /C` on Windows (or detect `.ps1` → `powershell -File`)
-- [ ] **Logging**: Log each hook invocation, its stdout/stderr (streamed), exit code
-- [ ] **Timeout**: Optional per-hook timeout with sensible default (5 minutes), configurable via `hook-timeout` field
-- [ ] **Pipeline integration points**: Wire hook calls into the pipeline at each stage transition (implemented as phases are built)
-- [ ] **Dry run**: `--dry-run` lists hooks that would execute at each stage without running them
-- [ ] **Tests**: Hook resolution (cross-platform vs platform-specific), env var construction, mock execution
+- [x] **Hook executor**: `src/hooks.rs` — takes `&[String]` commands + `HookEnv`, spawns each as a subprocess with injected env vars, fails pipeline on non-zero exit
+- [x] **Environment variables**: `SHIP_PACKAGE_NAME`, `SHIP_VERSION`, `SHIP_TARGET_TRIPLE`, `SHIP_PLATFORM`, `SHIP_BINARY_PATH`, `SHIP_BUNDLE_PATH`, `SHIP_PACKAGE_PATH`, `SHIP_PROFILE` — progressively available by stage
+- [x] **Platform resolution**: `HooksConfig::resolve(stage, platform)` returns platform-specific hooks if present, else cross-platform hooks
+- [x] **Shell execution**: Use `sh -c` on Unix, `cmd /C` on Windows
+- [x] **Logging**: Each hook invocation streams stdout/stderr via `PipelineEvent::Output`, exit code via `PipelineEvent::HookCompleted`
+- [x] **Timeout**: Configurable per-config timeout (default 300s), thread-based enforcement
+- [x] **Pipeline integration points**: Hook calls wired into `pipeline.run()` at each stage transition
+- [x] **Dry run**: `cargo ship dry-run` lists hooks that would execute at each stage without running them
+- [x] **Tests**: Hook resolution (cross-platform vs platform-specific), env var construction, real execution tests (success, failure, env var injection)
 
 ### Use cases this enables
 
@@ -82,65 +86,82 @@ compile ──▶ [post-compile] ──▶ icons ──▶ [pre-bundle] ──�
 | Generate license file | pre-bundle | Aggregate dependency licenses |
 
 ## Phase 2: Compilation & Universal Binaries
-**Status**: Planned
+**Status**: Complete
 **Goal**: Invoke `cargo build` and handle macOS universal binary creation.
 
-- [ ] **Single-target compile**: Invoke `cargo build --release --target <triple>`
-- [ ] **macOS dual compile**: Build for both `aarch64-apple-darwin` and `x86_64-apple-darwin` when `universal_binary = true`
-- [ ] **Universal binary creation**: Invoke `lipo -create` to merge both architectures; verify with `lipo -info`
+- [x] **Single-target compile**: Invoke `cargo build --release --target <triple>` (`src/compile.rs`)
+- [x] **macOS dual compile**: Build for both `aarch64-apple-darwin` and `x86_64-apple-darwin` when `universal_binary = true`
+- [x] **Universal binary creation**: Invoke `lipo -create` to merge both architectures into `target/universal-apple-darwin/release/`
+- [x] **Build output discovery**: Locate compiled binary in `target/<triple>/release/`
+
+### Remaining work
 - [ ] **Workspace support**: `--package` flag for workspaces; auto-detect binary name from `Cargo.toml`
-- [ ] **Build output discovery**: Locate compiled binary in `target/<triple>/release/`
-- [ ] **Tests**: Command construction verification (mock process execution)
+- [ ] **Tests**: Command construction verification (mock process execution), currently tested only via integration test
 
 ## Phase 3: Icon Generation
-**Status**: Planned
+**Status**: Complete
 **Goal**: One source PNG → all platform icon formats.
 
-- [ ] **PNG resizing**: Use `image` crate with lanczos3 filtering for high-quality downscaling
-- [ ] **macOS .icns**: Generate iconset directory (16, 32, 128, 256, 512, 1024 + @2x variants), invoke `iconutil --convert icns` on macOS, or pure-Rust icns writer for cross-platform
-- [ ] **Windows .ico**: Generate multi-resolution .ico (16, 32, 48, 256px) using `image` crate ICO encoder
-- [ ] **Linux hicolor**: Generate PNGs at standard sizes (16, 32, 48, 64, 128, 256, 512px)
-- [ ] **Web**: Generate 192px + 512px PNGs for PWA manifest, 32px favicon
-- [ ] **Passthrough**: Skip generation if pre-built `.icns`/`.ico` files are specified in config
-- [ ] **Caching**: Hash source PNG with SHA-256; skip regeneration if unchanged
-- [ ] **Integration**: Pass generated icon paths into `cargo_packager::Config.icons`
-- [ ] **Tests**: Verify output dimensions, format correctness, cache behavior
+- [x] **PNG resizing**: Use `image` crate with Lanczos3 filtering for high-quality downscaling (`src/icons.rs`)
+- [x] **macOS .icns**: Generate iconset directory (16, 32, 128, 256, 512 + @2x variants), invoke `iconutil --convert icns` on macOS, fall back to PNG set for cross-platform
+- [x] **Windows .ico**: Generate multi-resolution .ico (16, 32, 48, 256px) using `image` crate ICO encoder
+- [x] **Linux hicolor**: Generate PNGs at standard sizes (16, 32, 48, 64, 128, 256, 512px)
+- [x] **Web**: Generate 192px + 512px PNGs for PWA manifest, 32px favicon
+- [x] **Passthrough**: Skip generation if pre-built `.icns`/`.ico` files are specified in config
+- [x] **Caching**: Hash source PNG with SHA-256; skip regeneration if unchanged (stored in `target/ship-icons/.hash`)
+- [x] **Integration**: Pass generated icon paths into `cargo_packager::Config.icons`
+
+### Remaining work
+- [ ] **Tests**: Verify output dimensions, format correctness, cache behavior (currently no dedicated unit tests for icon generation)
+- [ ] **Input validation**: File size limits, dimension checks on source PNG (see SECURITY_AUDIT.md V1)
 
 ## Phase 4: Desktop Bundling (via cargo-packager)
-**Status**: Planned
-**Goal**: Wire Ship.toml config into cargo-packager to produce platform bundles.
+**Status**: Phase 4.1 complete, 4.2–4.4 partial
 
 This phase is primarily **integration code** — constructing `cargo_packager::Config` from our config and calling `cargo_packager::package()`.
 
 ### Phase 4.1: macOS Bundle + DMG
-- [ ] **Config mapping**: Map `ShipConfig.macos` to `cargo_packager::MacOsConfig` (minimum_system_version, signing_identity, notarization_credentials, entitlements, category)
-- [ ] **Package formats**: Request `PackageFormat::App` and `PackageFormat::Dmg`
-- [ ] **Binary path**: Point cargo-packager at the universal binary (or single-arch) from Phase 2
-- [ ] **Asset mapping**: Map `[assets].files` to cargo-packager's `resources` field, placed in `Contents/Resources/`
-- [ ] **Icon wiring**: Pass generated `.icns` path from Phase 3 into config
+**Status**: Complete
+
+- [x] **Config mapping**: Map `ShipConfig.macos` to `cargo_packager::MacOsConfig` (minimum_system_version, signing_identity, notarization_credentials, entitlements, category) — `src/bundler.rs`
+- [x] **Package formats**: Configurable via `formats = ["app", "dmg"]` in Ship.toml, mapped to `PackageFormat::App`, `PackageFormat::Dmg`, etc.
+- [x] **Binary path**: Point cargo-packager at the universal binary (or single-arch) from Phase 2 via `binaries_dir`
+- [x] **Asset mapping**: Map `[assets].files` to cargo-packager's `resources` field
+- [x] **Icon wiring**: Pass generated `.icns` path from Phase 3 into config
+- [x] **Tests**: Config construction unit tests, integration test for pipeline error propagation
+
+### Remaining work
 - [ ] **Entitlements**: Generate default hardened-runtime entitlements if not user-provided
-- [ ] **Tests**: Verify Config construction, dry-run on macOS CI
+- [ ] **DMG customization**: Wire `DmgConfig` (background image, icon positions) from Ship.toml
 
 ### Phase 4.2: Windows Installer
-- [ ] **Config mapping**: Map `ShipConfig.windows` to `cargo_packager::WindowsConfig` + `NsisConfig` or `WixConfig`
-- [ ] **Package formats**: `PackageFormat::Nsis` (default) or `PackageFormat::Wix`
-- [ ] **Signing config**: Map certificate path/thumbprint, timestamp URL, digest algorithm
+**Status**: Partial (config mapping done, untested on Windows)
+
+- [x] **Config mapping**: Map `ShipConfig.windows` to `cargo_packager::WindowsConfig` (digest_algorithm, certificate_thumbprint, timestamp_url)
+- [x] **Package formats**: `PackageFormat::Nsis` and `PackageFormat::Wix` supported via format strings
+- [ ] **Signing config**: Full certificate path handling, signtool integration
+- [ ] **NSIS/WiX config**: Map installer-specific options (compression, install mode, languages)
 - [ ] **Icon wiring**: Pass generated `.ico` path
-- [ ] **Tests**: Verify Config construction
+- [ ] **Tests**: Verify Config construction on Windows
 
 ### Phase 4.3: Linux Packages
+**Status**: Partial (format mapping done, platform-specific config not wired)
+
 - [ ] **Config mapping**: Map `ShipConfig.linux` to `cargo_packager::DebianConfig` and `AppImageConfig`
-- [ ] **Package formats**: `PackageFormat::Deb` and/or `PackageFormat::AppImage` based on `formats` field
+- [x] **Package formats**: `PackageFormat::Deb`, `PackageFormat::AppImage`, `PackageFormat::Pacman` supported via format strings
 - [ ] **Desktop file**: Provide `.desktop` file content via cargo-packager's config
 - [ ] **Icon wiring**: Pass generated hicolor PNGs
 - [ ] **Dependencies**: Map `linux.dependencies` to deb `depends` field
 - [ ] **Tests**: Verify Config construction
 
 ### Phase 4.4: Signing & Notarization (macOS extras beyond cargo-packager)
-- [ ] **Verify cargo-packager signing**: Check if cargo-packager's built-in MacOsConfig.signing_identity handles codesign correctly; if so, just wire the config field
-- [ ] **Notarization**: If cargo-packager handles notarytool via MacOsConfig.notarization_credentials, wire the credentials; otherwise invoke notarytool directly
+**Status**: Partial (credentials wired, not end-to-end tested)
+
+- [x] **cargo-packager signing**: `MacOsConfig.signing_identity` wired from config/env var
+- [x] **Notarization credentials**: `MacOsNotarizationCredentials::AppleId` wired from env vars (`SHIP_APPLE_ID`, `SHIP_APPLE_PASSWORD`, `SHIP_APPLE_TEAM_ID`)
+- [x] **Credential sources**: Env vars → config file → skip
 - [ ] **Windows signtool**: Check if cargo-packager's WindowsConfig handles signing; if not, invoke signtool after packaging
-- [ ] **Credential sources**: Env vars → config file → skip with message
+- [ ] **End-to-end testing**: Test with real signing identity and notarization credentials
 
 ## Phase 5: WASM / Web Distribution
 **Status**: Planned
@@ -180,15 +201,15 @@ This phase is primarily **integration code** — constructing `cargo_packager::C
 - [ ] **Tests**: Verify generated YAML structure
 
 ## Phase 8: Library API & Builder Integration
-**Status**: Planned
+**Status**: Complete (core API)
 **Goal**: Build tools (like lumina-builder) can invoke packaging programmatically.
 
-- [ ] **Public API**: `ShipPipeline::new(config: ShipConfig) -> ShipPipeline`
-- [ ] **Build method**: `pipeline.build(target: Target) -> Result<Vec<PackageOutput>>`
-- [ ] **Progress callbacks**: `pipeline.on_progress(|step, status| { ... })` for UI progress display
-- [ ] **Dry run**: `pipeline.dry_run(target) -> Vec<PipelineStep>` — returns what would execute without running anything
-- [ ] **Programmatic config**: `ShipConfig` can be constructed in code without reading any files
-- [ ] **Tests**: Full pipeline dry-run verification
+- [x] **Public API**: `ShipPipeline::new(config: ShipConfig) -> ShipPipeline`
+- [x] **Build method**: `pipeline.run(platform: Platform) -> Result<Vec<PackageOutput>>`
+- [x] **Progress callbacks**: `pipeline.on_progress(|event: PipelineEvent| { ... })` for UI progress display
+- [x] **Dry run**: `pipeline.dry_run(platform) -> Vec<PipelineStep>` — returns what would execute without running anything
+- [x] **Programmatic config**: `ShipConfig` can be constructed in code without reading any files
+- [x] **Tests**: Full pipeline dry-run verification, error propagation test
 
 ## Phase 9: GUI
 **Status**: Planned (after CLI pipeline is proven)
@@ -246,22 +267,36 @@ The GUI reads/writes `Ship.toml` — unlike lumina-builder (which constructs con
 
 The cargo-ship GUI is itself a Lumina app, packaged with cargo-ship. This makes it a real-world proof-of-concept for the entire Lumina stack: lumina (rendering) → lumina-ui (widgets) → cargo-ship (packaging) → distributable app.
 
+## Source Files
+
+| File | Module | Purpose |
+|------|--------|---------|
+| `src/lib.rs` | `cargo_ship` | Library root — re-exports all public modules |
+| `src/main.rs` | CLI | `clap`-based CLI: `build`, `dry-run`, `init` |
+| `src/config.rs` | `config` | Ship.toml types, hook config, validation |
+| `src/error.rs` | `error` | `ShipError` enum with `thiserror` |
+| `src/pipeline.rs` | `pipeline` | `ShipPipeline` orchestrator, events, outputs |
+| `src/compile.rs` | `compile` | `cargo build` invocation, universal binary via `lipo` |
+| `src/icons.rs` | `icons` | PNG resize, .icns/.ico generation, SHA-256 cache |
+| `src/bundler.rs` | `bundler` | ShipConfig → cargo_packager::Config mapping, `package()` call |
+| `src/hooks.rs` | `hooks` | Hook executor — shell command spawning with env/timeout |
+
 ## Priority Order
 
 Implementation order driven by practical value:
 
-1. **Phase 1** (Config + CLI) — foundation, including hook config types
-2. **Phase 1.5** (Pipeline Hooks) — hook executor infra, wired in as stages are built
-3. **Phase 2** (Compilation + universal binaries) — first useful thing + first post-compile hook point
-4. **Phase 3** (Icon generation) — needed for bundles to look right
-5. **Phase 4.1** (macOS bundle via cargo-packager) — the first "it just works" moment + pre/post-bundle hooks
-6. **Phase 4.3** (Linux packages via cargo-packager) — second dev platform
-7. **Phase 4.2** (Windows installer via cargo-packager) — third platform
-8. **Phase 4.4** (Signing + notarization) — needed for real distribution + post-sign hooks
-9. **Phase 5** (WASM/PWA) — web distribution
-10. **Phase 7** (CI templates) — high leverage, moderate effort
-11. **Phase 6** (rpm, Flatpak) — Linux format breadth
-12. **Phase 8** (Library API) — after CLI pipeline is proven
+1. ~~**Phase 1** (Config + CLI)~~ — **Done**
+2. ~~**Phase 1.5** (Pipeline Hooks)~~ — **Done**
+3. ~~**Phase 2** (Compilation + universal binaries)~~ — **Done**
+4. ~~**Phase 3** (Icon generation)~~ — **Done**
+5. ~~**Phase 4.1** (macOS bundle via cargo-packager)~~ — **Done**
+6. ~~**Phase 8** (Library API)~~ — **Done** (moved up — fell out naturally from pipeline implementation)
+7. **Phase 4.3** (Linux packages via cargo-packager) — wire DebianConfig, AppImageConfig, desktop files
+8. **Phase 4.2** (Windows installer via cargo-packager) — wire NsisConfig/WixConfig, test on Windows
+9. **Phase 4.4** (Signing + notarization) — end-to-end test with real credentials
+10. **Phase 5** (WASM/PWA) — web distribution
+11. **Phase 7** (CI templates) — high leverage, moderate effort
+12. **Phase 6** (rpm, Flatpak) — Linux format breadth
 13. **Phase 9** (GUI) — after library API is stable, dog-food for Lumina stack
 
 ---

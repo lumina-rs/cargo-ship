@@ -20,6 +20,10 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod bundler;
+pub mod compile;
 pub mod config;
 pub mod error;
+pub mod hooks;
+pub mod icons;
 pub mod pipeline;

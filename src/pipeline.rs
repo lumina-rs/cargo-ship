@@ -31,7 +31,11 @@
 //! # Ok::<(), cargo_ship::error::ShipError>(())
 //! ```
 
-use crate::config::{HookStage, Platform, ShipConfig};
+use crate::bundler;
+use crate::compile;
+use crate::config::{HookEnv, HookStage, Platform, ShipConfig};
+use crate::hooks;
+use crate::icons;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -92,16 +96,151 @@ impl ShipPipeline {
     /// → post-package hooks.
     ///
     /// Returns the list of artifacts produced.
-    pub fn run(&self, _platform: Platform) -> Result<Vec<PackageOutput>, crate::error::ShipError> {
-        // TODO: implement pipeline stages
-        // Each stage:
-        //   1. Execute the stage work
-        //   2. Emit PipelineEvent::StageCompleted
-        //   3. Run hooks for the stage transition
-        //   4. Emit PipelineEvent::HookStarted / HookCompleted for each hook
-        let _ = &self.config;
-        let _ = &self.project_dir;
-        todo!("pipeline execution not yet implemented")
+    pub fn run(&self, platform: Platform) -> Result<Vec<PackageOutput>, crate::error::ShipError> {
+        let project_dir = self.project_dir.clone().unwrap_or_else(|| {
+            std::env::current_dir().expect("failed to get current directory")
+        });
+
+        // --- Stage 1: Compile ---
+        self.emit(PipelineEvent::StageStarted {
+            stage: Stage::Compile,
+            message: "Compiling with cargo build".into(),
+        });
+
+        let compile_output = compile::compile(&self.config, platform, &project_dir, &self.progress)?;
+
+        self.emit(PipelineEvent::StageCompleted {
+            stage: Stage::Compile,
+        });
+
+        // Post-compile hooks
+        let mut hook_env = HookEnv::new(&self.config, platform, "release")
+            .with_binary_path(&compile_output.binary_path)
+            .with_target_triple(&compile_output.target_triple);
+        hooks::run_hooks(
+            &self.config.hooks,
+            HookStage::PostCompile,
+            platform,
+            &hook_env,
+            &project_dir,
+            &self.progress,
+        )?;
+
+        // --- Stage 2: Icons ---
+        self.emit(PipelineEvent::StageStarted {
+            stage: Stage::Icons,
+            message: "Generating platform icons".into(),
+        });
+
+        let icon_output = icons::generate_icons(&self.config.icons, platform, &project_dir, &self.progress)?;
+
+        self.emit(PipelineEvent::StageCompleted {
+            stage: Stage::Icons,
+        });
+
+        // Pre-bundle hooks
+        hooks::run_hooks(
+            &self.config.hooks,
+            HookStage::PreBundle,
+            platform,
+            &hook_env,
+            &project_dir,
+            &self.progress,
+        )?;
+
+        // --- Stage 3: Bundle ---
+        self.emit(PipelineEvent::StageStarted {
+            stage: Stage::Bundle,
+            message: format!("Bundling for {}", platform.as_str()),
+        });
+
+        let bundle_output = bundler::bundle(
+            &self.config,
+            platform,
+            &compile_output.binary_path,
+            &icon_output.icon_paths,
+            &compile_output.target_triple,
+            &project_dir,
+            &self.progress,
+        )?;
+
+        self.emit(PipelineEvent::StageCompleted {
+            stage: Stage::Bundle,
+        });
+
+        // Post-bundle hooks
+        if let Some(first_artifact) = bundle_output.artifacts.first() {
+            hook_env = hook_env.with_bundle_path(first_artifact);
+        }
+        hooks::run_hooks(
+            &self.config.hooks,
+            HookStage::PostBundle,
+            platform,
+            &hook_env,
+            &project_dir,
+            &self.progress,
+        )?;
+
+        // --- Stage 4: Sign ---
+        // Signing is handled by cargo-packager when signing_identity is set.
+        // We still emit the stage events for consistency and hook support.
+        self.emit(PipelineEvent::StageStarted {
+            stage: Stage::Sign,
+            message: "Code signing (handled by cargo-packager if configured)".into(),
+        });
+        self.emit(PipelineEvent::StageCompleted {
+            stage: Stage::Sign,
+        });
+
+        hooks::run_hooks(
+            &self.config.hooks,
+            HookStage::PostSign,
+            platform,
+            &hook_env,
+            &project_dir,
+            &self.progress,
+        )?;
+
+        // --- Stage 5: Package ---
+        // Packaging (DMG, etc.) was also done in the bundle stage by cargo-packager
+        // when formats like "dmg" are requested. This stage emits events and runs hooks.
+        self.emit(PipelineEvent::StageStarted {
+            stage: Stage::Package,
+            message: "Finalizing packages".into(),
+        });
+
+        // Build output list
+        let mut outputs = Vec::new();
+        for (path, format) in bundle_output
+            .artifacts
+            .iter()
+            .zip(bundle_output.formats.iter())
+        {
+            let size_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            outputs.push(PackageOutput {
+                path: path.clone(),
+                format: format.clone(),
+                platform,
+                size_bytes,
+            });
+
+            hook_env = hook_env.with_package_path(path);
+        }
+
+        self.emit(PipelineEvent::StageCompleted {
+            stage: Stage::Package,
+        });
+
+        hooks::run_hooks(
+            &self.config.hooks,
+            HookStage::PostPackage,
+            platform,
+            &hook_env,
+            &project_dir,
+            &self.progress,
+        )?;
+
+        Ok(outputs)
     }
 
     /// Dry-run: return the steps that *would* execute without running anything.

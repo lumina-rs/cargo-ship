@@ -104,14 +104,13 @@ category = "public.app-category.utilities"
 // -- Error propagation --
 
 #[test]
-fn pipeline_run_is_not_yet_implemented() {
+fn pipeline_run_returns_compile_error_without_cargo_project() {
+    let dir = tempfile::tempdir().expect("create temp dir");
     let config = minimal_config();
-    let pipeline = ShipPipeline::new(config);
-    // Pipeline::run is currently a todo!(), verify it panics
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = pipeline.run(Platform::Macos);
-    }));
-    assert!(result.is_err(), "run() should panic with todo!()");
+    let pipeline = ShipPipeline::new(config).project_dir(dir.path());
+    // Running in a directory with no Cargo.toml should fail at compilation
+    let result = pipeline.run(Platform::Macos);
+    assert!(result.is_err(), "run() should fail without a Cargo project");
 }
 
 // -- Hook validation integration --
