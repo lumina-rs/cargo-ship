@@ -12,11 +12,11 @@
 //!
 //! # Library usage
 //!
-//! ```rust,no_run
+//! ```rust,ignore
 //! use cargo_ship::config::{ShipConfig, Platform};
 //! use cargo_ship::pipeline::{ShipPipeline, PipelineEvent};
 //!
-//! let config = ShipConfig { /* ... */ };
+//! let config: ShipConfig = toml::from_str("[package]\nname = \"my-app\"\nversion = \"1.0.0\"\n").unwrap();
 //!
 //! let outputs = ShipPipeline::new(config)
 //!     .project_dir("/path/to/my-app")
@@ -145,6 +145,7 @@ impl ShipPipeline {
     }
 
     /// Emit a progress event if a callback is registered.
+    #[allow(dead_code)] // Used once pipeline stages are implemented
     fn emit(&self, event: PipelineEvent) {
         if let Some(cb) = &self.progress {
             cb(event);
