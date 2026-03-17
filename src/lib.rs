@@ -26,4 +26,7 @@ pub mod config;
 pub mod error;
 pub mod hooks;
 pub mod icons;
+pub mod init;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 pub mod pipeline;

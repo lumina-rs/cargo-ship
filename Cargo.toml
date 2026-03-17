@@ -53,12 +53,27 @@ toml_edit = "0.22"
 sha2 = "0.10"
 hex = "0.4"
 
+# MCP server (optional)
+rmcp = { version = "1.1", features = ["server", "macros", "transport-io"], optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "io-util", "sync"], optional = true }
+schemars = { version = "1", optional = true }
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"], optional = true }
+
+[features]
+mcp = ["dep:rmcp", "dep:tokio", "dep:schemars", "dep:tracing", "dep:tracing-subscriber"]
+
 [lints.clippy]
 unwrap_used = "warn"
 expect_used = "warn"
 cast_possible_truncation = "warn"
 cast_sign_loss = "warn"
 cast_possible_wrap = "warn"
+
+[[bin]]
+name = "cargo-ship-mcp"
+path = "src/bin/cargo_ship_mcp.rs"
+required-features = ["mcp"]
 
 [dev-dependencies]
 tempfile = "3"

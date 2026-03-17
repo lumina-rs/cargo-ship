@@ -180,53 +180,7 @@ fn cmd_dry_run(
 
 fn cmd_init(project_dir: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
     let project_dir = project_dir.unwrap_or_else(|| std::env::current_dir().expect("current dir"));
-    let ship_toml = project_dir.join("Ship.toml");
-
-    if ship_toml.exists() {
-        return Err("Ship.toml already exists".into());
-    }
-
-    // Try to read Cargo.toml for defaults
-    let cargo_toml_path = project_dir.join("Cargo.toml");
-    let (name, version, description) = if cargo_toml_path.exists() {
-        let contents = std::fs::read_to_string(&cargo_toml_path)?;
-        let doc: toml::Table = toml::from_str(&contents)?;
-        let pkg = doc.get("package").and_then(|p| p.as_table());
-        (
-            pkg.and_then(|p| p.get("name")).and_then(|v| v.as_str()).unwrap_or("my-app").to_string(),
-            pkg.and_then(|p| p.get("version")).and_then(|v| v.as_str()).unwrap_or("0.1.0").to_string(),
-            pkg.and_then(|p| p.get("description")).and_then(|v| v.as_str()).map(String::from),
-        )
-    } else {
-        ("my-app".into(), "0.1.0".into(), None)
-    };
-
-    let identifier = format!("com.example.{}", name.replace('_', "-"));
-    let desc_line = description
-        .map(|d| format!("description = \"{d}\"\n"))
-        .unwrap_or_default();
-
-    let content = format!(
-        r#"[package]
-name = "{name}"
-version = "{version}"
-identifier = "{identifier}"
-{desc_line}
-[icons]
-# source = "assets/icon.png"  # Uncomment and point to a 1024x1024 PNG
-
-# [macos]
-# minimum-system-version = "12.0"
-# category = "public.app-category.developer-tools"
-
-# [hooks]
-# post-compile = []
-# post-bundle = []
-"#
-    );
-
-    std::fs::write(&ship_toml, content)?;
-    println!("Created {}", ship_toml.display());
-
+    let result = cargo_ship::init::init_ship_toml(&project_dir)?;
+    println!("Created {}", result.ship_toml_path.display());
     Ok(())
 }
