@@ -134,15 +134,16 @@ This phase is primarily **integration code** — constructing `cargo_packager::C
 - [ ] **Entitlements**: Generate default hardened-runtime entitlements if not user-provided
 - [ ] **DMG customization**: Wire `DmgConfig` (background image, icon positions) from Ship.toml
 
-### Phase 4.2: Windows Installer
+### Phase 4.2: Windows Distribution
 **Status**: Partial (config mapping done, untested on Windows)
 
 - [x] **Config mapping**: Map `ShipConfig.windows` to `cargo_packager::WindowsConfig` (digest_algorithm, certificate_thumbprint, timestamp_url)
 - [x] **Package formats**: `PackageFormat::Nsis` and `PackageFormat::Wix` supported via format strings
+- [ ] **Portable .exe**: Support distributing the application binary directly as a standalone executable — no installer, no registry, just run it. Embed icon and manifest into the binary via cargo-packager or `winres`. Support via `formats = ["exe"]` in Ship.toml
 - [ ] **Signing config**: Full certificate path handling, signtool integration
 - [ ] **NSIS/WiX config**: Map installer-specific options (compression, install mode, languages)
 - [ ] **Icon wiring**: Pass generated `.ico` path
-- [ ] **Tests**: Verify Config construction on Windows
+- [ ] **Tests**: Verify Config construction on Windows (both portable and installer paths)
 
 ### Phase 4.3: Linux Packages
 **Status**: Partial (format mapping done, platform-specific config not wired)
