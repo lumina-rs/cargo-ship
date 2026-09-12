@@ -11,7 +11,7 @@ use crate::error::ShipError;
 
 /// Top-level Ship.toml configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct ShipConfig {
     /// Package metadata (name, version, identifier, etc.).
     pub package: PackageConfig,
@@ -47,7 +47,7 @@ pub struct ShipConfig {
 
 /// Package metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct PackageConfig {
     /// Application name.
     pub name: String,
@@ -86,7 +86,7 @@ pub struct PackageConfig {
 
 /// Icon generation settings.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct IconConfig {
     /// Path to the source PNG (1024x1024 recommended).
     #[serde(default)]
@@ -103,7 +103,7 @@ pub struct IconConfig {
 
 /// macOS-specific configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct MacosConfig {
     /// Minimum macOS version (e.g. "11.0").
     #[serde(default)]
@@ -132,7 +132,7 @@ pub struct MacosConfig {
 
 /// Windows-specific configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct WindowsConfig {
     /// Installer format: "nsis" (default) or "wix".
     #[serde(default)]
@@ -156,25 +156,147 @@ pub struct WindowsConfig {
 }
 
 /// Linux-specific configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+///
+/// `dependencies` and `category` apply to every Linux format. The
+/// `[linux.deb]`, `[linux.appimage]` and `[linux.pacman]` sub-tables carry
+/// options that only one format understands.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct LinuxConfig {
     /// Package formats to produce (e.g. ["deb", "appimage"]).
+    ///
+    /// When set, this overrides `package.formats` for Linux builds.
     #[serde(default)]
     pub formats: Vec<String>,
 
-    /// Debian package dependencies.
+    /// Runtime package dependencies, shared by the deb and pacman formats.
+    ///
+    /// Either format can override this with its own `depends` list.
     #[serde(default)]
     pub dependencies: Vec<String>,
 
-    /// Desktop file category.
+    /// Desktop entry category.
+    ///
+    /// Accepts a freedesktop main category ("Development", "Graphics",
+    /// "Utility", ...) or the same names [`MacosConfig::category`] takes.
     #[serde(default)]
     pub category: Option<String>,
+
+    /// Generate a `.desktop` entry for the application.
+    ///
+    /// Defaults to true. Set false for CLI tools that should not appear in
+    /// an application menu.
+    #[serde(default = "default_true")]
+    pub desktop_entry: bool,
+
+    /// Debian-specific options.
+    #[serde(default)]
+    pub deb: Option<DebConfig>,
+
+    /// AppImage-specific options.
+    #[serde(default)]
+    pub appimage: Option<AppImageConfig>,
+
+    /// Pacman-specific options.
+    #[serde(default)]
+    pub pacman: Option<PacmanConfig>,
+}
+
+/// Debian package options (`[linux.deb]`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct DebConfig {
+    /// Package dependencies, overriding [`LinuxConfig::dependencies`].
+    #[serde(default)]
+    pub depends: Vec<String>,
+
+    /// Section in the Debian control file (e.g. "devel", "utils").
+    #[serde(default)]
+    pub section: Option<String>,
+
+    /// Package priority ("required", "important", "standard", "optional",
+    /// "extra"). Debian's own default is "optional".
+    #[serde(default)]
+    pub priority: Option<String>,
+
+    /// Path to a custom desktop entry Handlebars template.
+    ///
+    /// Available variables: `categories`, `comment`, `exec`, `exec_arg`,
+    /// `icon`, `name` and `mime_type`.
+    #[serde(default)]
+    pub desktop_template: Option<PathBuf>,
+
+    /// Name for the control file's `Package` field.
+    ///
+    /// Defaults to the kebab-cased package name.
+    #[serde(default)]
+    pub package_name: Option<String>,
+
+    /// Extra files to place in the package, mapping source path to the
+    /// destination path inside the package.
+    #[serde(default)]
+    pub files: BTreeMap<String, String>,
+}
+
+/// AppImage options (`[linux.appimage]`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct AppImageConfig {
+    /// Libraries from `/usr/lib*` to bundle into the AppImage.
+    #[serde(default)]
+    pub libs: Vec<String>,
+
+    /// Binary paths to bundle into the AppImage (e.g. "/usr/bin/xdg-open").
+    #[serde(default)]
+    pub bins: Vec<String>,
+
+    /// Globs of libraries to exclude from the AppImage (e.g. "libnss3*").
+    #[serde(default)]
+    pub excluded_libs: Vec<String>,
+
+    /// linuxdeploy plugins to run, mapping plugin name to its download URL.
+    #[serde(default)]
+    pub linuxdeploy_plugins: BTreeMap<String, String>,
+
+    /// Extra files to place in the AppImage, mapping source path to the
+    /// destination path inside the package.
+    #[serde(default)]
+    pub files: BTreeMap<String, String>,
+}
+
+/// Pacman package options (`[linux.pacman]`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct PacmanConfig {
+    /// Package dependencies, overriding [`LinuxConfig::dependencies`].
+    #[serde(default)]
+    pub depends: Vec<String>,
+
+    /// Additional packages this one provides.
+    #[serde(default)]
+    pub provides: Vec<String>,
+
+    /// Packages that conflict with this one.
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+
+    /// Obsolete packages this one replaces.
+    #[serde(default)]
+    pub replaces: Vec<String>,
+
+    /// Package sources recorded in the generated PKGBUILD.
+    #[serde(default)]
+    pub source: Vec<String>,
+
+    /// Extra files to place in the package, mapping source path to the
+    /// destination path inside the package.
+    #[serde(default)]
+    pub files: BTreeMap<String, String>,
 }
 
 /// Web/WASM-specific configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct WebConfig {
     /// Use Trunk for building (auto-detected if index.html with trunk directives exists).
     #[serde(default)]
@@ -203,7 +325,7 @@ fn default_true() -> bool {
 
 /// Asset file mappings.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct AssetConfig {
     /// File glob patterns to include as resources.
     #[serde(default)]
@@ -247,7 +369,7 @@ pub struct AssetConfig {
 /// post-bundle = ["scripts\\windows-fixup.ps1"]
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct HooksConfig {
     /// Maximum seconds a hook may run before being killed (default: 300).
     #[serde(default = "default_hook_timeout")]
@@ -314,7 +436,7 @@ impl Default for HooksConfig {
 /// cross-platform hooks for that stage — they do not append. This keeps
 /// behavior predictable: you always know exactly which scripts run.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct PlatformHooks {
     /// Overrides `hooks.post-compile` on this platform.
     #[serde(default)]
@@ -374,6 +496,92 @@ impl Platform {
             Platform::Linux => "linux",
             Platform::Web => "web",
         }
+    }
+
+    /// The package formats this platform can produce.
+    pub fn formats(&self) -> &'static [&'static str] {
+        match self {
+            Platform::Macos => &["app", "dmg"],
+            Platform::Windows => &["nsis", "wix", "msi"],
+            Platform::Linux => &["deb", "appimage", "pacman"],
+            Platform::Web => &[],
+        }
+    }
+
+    /// Whether `format` is a format this platform can produce.
+    pub fn produces(&self, format: &str) -> bool {
+        let format = format.to_lowercase();
+        self.formats().contains(&format.as_str())
+    }
+}
+
+impl ShipConfig {
+    /// The formats to build for `platform`.
+    ///
+    /// A platform's own `formats` list wins outright. Otherwise
+    /// `package.formats` is filtered down to the formats this platform can
+    /// actually produce, so one cross-platform list — `["app", "dmg",
+    /// "deb"]` — does the right thing on each OS. An empty result means
+    /// "no preference": cargo-packager picks the platform defaults.
+    ///
+    /// Returns an error if a configured format is not one this platform
+    /// produces, rather than silently building nothing.
+    pub fn formats_for(&self, platform: Platform) -> Result<Vec<String>, ShipError> {
+        let platform_formats = match platform {
+            Platform::Linux => self.linux.as_ref().map(|l| &l.formats),
+            _ => None,
+        };
+
+        // An explicit per-platform list must be entirely valid for that
+        // platform — the user named these formats under this heading.
+        if let Some(formats) = platform_formats.filter(|f| !f.is_empty()) {
+            if let Some(bad) = formats.iter().find(|f| !platform.produces(f)) {
+                return Err(ShipError::Config {
+                    message: format!(
+                        "[{}] formats lists \"{}\", which {} cannot produce (expected one of: {})",
+                        platform.as_str(),
+                        bad,
+                        platform.as_str(),
+                        platform.formats().join(", "),
+                    ),
+                });
+            }
+            return Ok(formats.clone());
+        }
+
+        if self.package.formats.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // The package-level list may legitimately span platforms, so filter
+        // rather than reject...
+        let matching: Vec<String> = self
+            .package
+            .formats
+            .iter()
+            .filter(|f| platform.produces(f))
+            .cloned()
+            .collect();
+
+        // ...but a list that names no format for this platform would build
+        // nothing at all, which is never what was meant.
+        if matching.is_empty() {
+            return Err(ShipError::Config {
+                message: format!(
+                    "package.formats = [{}] names no format {} can produce (expected one of: {})",
+                    self.package
+                        .formats
+                        .iter()
+                        .map(|f| format!("\"{f}\""))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    platform.as_str(),
+                    platform.formats().join(", "),
+                ),
+            });
+        }
+
+        Ok(matching)
     }
 }
 

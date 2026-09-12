@@ -75,6 +75,12 @@ path = "src/bin/cargo_ship_mcp.rs"
 required-features = ["mcp"]
 
 [dev-dependencies]
+# Reading generated .deb archives in the Linux packaging test. All three are
+# already in the dependency graph via cargo-packager, so they cost no extra
+# compilation.
+ar = "0.9"
+flate2 = "1"
+tar = "0.4"
 tempfile = "3"
 assert_cmd = "2"
 predicates = "3"

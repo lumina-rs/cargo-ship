@@ -101,6 +101,10 @@ impl ShipPipeline {
             std::env::current_dir().expect("failed to get current directory")
         });
 
+        // Reject a bad format or category now rather than after paying for a
+        // full release build.
+        bundler::validate_for(&self.config, platform)?;
+
         // --- Stage 1: Compile ---
         self.emit(PipelineEvent::StageStarted {
             stage: Stage::Compile,

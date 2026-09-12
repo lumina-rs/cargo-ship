@@ -35,6 +35,19 @@ fn target_triple(platform: Platform) -> &'static str {
     }
 }
 
+/// Where cargo writes build artifacts for `project_dir`.
+///
+/// `CARGO_TARGET_DIR` relocates cargo's output, so looking only in
+/// `<project>/target` would miss the binary entirely for anyone who sets it.
+/// Note cargo also honours `build.target-dir` in `.cargo/config.toml`, which
+/// is not read here.
+fn target_dir(project_dir: &Path) -> PathBuf {
+    match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => project_dir.join("target"),
+    }
+}
+
 /// Run the compilation stage.
 pub fn compile(
     config: &ShipConfig,
@@ -81,8 +94,7 @@ fn compile_single(
         });
     }
 
-    let binary_path = project_dir
-        .join("target")
+    let binary_path = target_dir(project_dir)
         .join(triple)
         .join("release")
         .join(binary_name);
@@ -110,7 +122,9 @@ fn compile_universal(
     let x86 = compile_single(binary_name, "x86_64-apple-darwin", project_dir, progress)?;
 
     // Create output path for the universal binary
-    let universal_dir = project_dir.join("target").join("universal-apple-darwin").join("release");
+    let universal_dir = target_dir(project_dir)
+        .join("universal-apple-darwin")
+        .join("release");
     std::fs::create_dir_all(&universal_dir).map_err(|e| ShipError::Io {
         path: Some(universal_dir.clone()),
         source: e,

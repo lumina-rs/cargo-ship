@@ -3,6 +3,7 @@
 use crate::config::{Platform, ShipConfig};
 use crate::error::ShipError;
 use crate::pipeline::PipelineEvent;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,7 +33,14 @@ fn parse_format(s: &str) -> Result<cargo_packager::PackageFormat, ShipError> {
     }
 }
 
-/// Map category string from Ship.toml to cargo-packager's AppCategory.
+/// Map a category string from Ship.toml to cargo-packager's AppCategory.
+///
+/// `AppCategory` is macOS-flavoured, but cargo-packager also derives the
+/// freedesktop `Categories=` line of a `.desktop` entry from it. So this
+/// accepts three spellings of the same idea — the macOS plist form
+/// ("public.app-category.developer-tools"), the `AppCategory` variant name
+/// ("DeveloperTool"), and the freedesktop main category ("Development") —
+/// letting a Linux user write the word they would expect to write.
 fn parse_category(s: &str) -> Option<cargo_packager::config::AppCategory> {
     use cargo_packager::config::AppCategory;
     // Accept both "public.app-category.X" (macOS plist style) and plain names
@@ -42,6 +50,18 @@ fn parse_category(s: &str) -> Option<cargo_packager::config::AppCategory> {
         .to_lowercase()
         .replace('-', "");
     match key.as_str() {
+        // freedesktop main categories whose name differs from the
+        // AppCategory variant that produces them
+        "development" => Some(AppCategory::DeveloperTool),
+        "graphics" => Some(AppCategory::GraphicsAndDesign),
+        "office" => Some(AppCategory::Productivity),
+        "network" => Some(AppCategory::SocialNetworking),
+        "audiovideo" => Some(AppCategory::Video),
+        "audio" => Some(AppCategory::Music),
+        "science" => Some(AppCategory::HealthcareAndFitness),
+        // no AppCategory maps to "Settings;" or "System;"; Utility is the
+        // closest sensible desktop-menu placement
+        "settings" | "system" => Some(AppCategory::Utility),
         "developertools" | "developertool" => Some(AppCategory::DeveloperTool),
         "business" => Some(AppCategory::Business),
         "education" => Some(AppCategory::Education),
@@ -67,6 +87,50 @@ fn parse_category(s: &str) -> Option<cargo_packager::config::AppCategory> {
     }
 }
 
+/// The category string that applies to `platform`.
+///
+/// A Linux build prefers `[linux].category`, so a desktop entry can be
+/// categorised without inventing a `[macos]` section, but falls back to it.
+fn category_str(config: &ShipConfig, platform: Platform) -> Option<&str> {
+    match platform {
+        Platform::Linux => config.linux.as_ref().and_then(|l| l.category.as_deref()),
+        _ => None,
+    }
+    .or_else(|| config.macos.as_ref().and_then(|m| m.category.as_deref()))
+}
+
+/// Resolve the configured category for `platform`.
+///
+/// A category that does not parse is an error: it used to be dropped
+/// silently, which shipped a `.desktop` entry with an empty `Categories=`.
+fn category_for(
+    config: &ShipConfig,
+    platform: Platform,
+) -> Result<Option<cargo_packager::config::AppCategory>, ShipError> {
+    let Some(cat) = category_str(config, platform) else {
+        return Ok(None);
+    };
+
+    parse_category(cat).map(Some).ok_or_else(|| ShipError::Config {
+        message: format!(
+            "unknown category: {cat:?} (expected a freedesktop category such as \
+             \"Development\", \"Graphics\" or \"Utility\", or a macOS category \
+             such as \"public.app-category.developer-tools\")"
+        ),
+    })
+}
+
+/// Check the platform-dependent config that the bundler would otherwise only
+/// reject at the bundling stage — after a full release build has been paid
+/// for. Called at the top of the pipeline so a typo fails in milliseconds.
+pub fn validate_for(config: &ShipConfig, platform: Platform) -> Result<(), ShipError> {
+    for format in config.formats_for(platform)? {
+        parse_format(&format)?;
+    }
+    category_for(config, platform)?;
+    Ok(())
+}
+
 /// Build the cargo-packager Config from our ShipConfig + compilation outputs.
 pub fn build_packager_config(
     config: &ShipConfig,
@@ -81,11 +145,14 @@ pub fn build_packager_config(
     // Determine output directory
     let out_dir = project_dir.join("target").join("ship");
 
-    // Determine formats
-    let formats = if pkg.formats.is_empty() {
+    // Determine formats. `formats_for` picks the platform's own list over
+    // the package-level one and rejects a list this platform cannot build,
+    // so a cross-platform `package.formats` does the right thing per OS.
+    let requested = config.formats_for(platform)?;
+    let formats = if requested.is_empty() {
         None // let cargo-packager use platform defaults
     } else {
-        let fmts: Result<Vec<_>, _> = pkg.formats.iter().map(|s| parse_format(s)).collect();
+        let fmts: Result<Vec<_>, _> = requested.iter().map(|s| parse_format(s)).collect();
         Some(fmts?)
     };
 
@@ -132,16 +199,27 @@ pub fn build_packager_config(
     packager_config.icons = if icons.is_empty() { None } else { Some(icons) };
     packager_config.resources = resources;
 
-    // Category
-    if let Some(ref macos_cfg) = config.macos {
-        if let Some(ref cat) = macos_cfg.category {
-            packager_config.category = parse_category(cat);
-        }
-    }
+    packager_config.category = category_for(config, platform)?;
 
     // macOS-specific config
     if platform == Platform::Macos {
         packager_config.macos = Some(build_macos_config(config));
+    }
+
+    // Linux-specific config
+    if platform == Platform::Linux {
+        let linux = config.linux.clone().unwrap_or_default();
+
+        // cargo-packager's LinuxConfig is #[non_exhaustive], so it has to be
+        // built by assignment. Note its derived Default sets
+        // generate_desktop_entry to false, the opposite of its serde default —
+        // always assign the field rather than relying on Default.
+        let mut linux_cfg = cargo_packager::config::LinuxConfig::default();
+        linux_cfg.generate_desktop_entry = linux.desktop_entry;
+        packager_config.linux = Some(linux_cfg);
+        packager_config.deb = Some(build_deb_config(&linux));
+        packager_config.appimage = Some(build_appimage_config(&linux));
+        packager_config.pacman = Some(build_pacman_config(&linux));
     }
 
     // Windows-specific config
@@ -156,6 +234,84 @@ pub fn build_packager_config(
     }
 
     Ok(packager_config)
+}
+
+/// Convert a `BTreeMap` of extra package files to the `HashMap` cargo-packager
+/// takes. We keep `BTreeMap` in our own config so Ship.toml round-trips in a
+/// stable order.
+fn file_map(files: &BTreeMap<String, String>) -> Option<HashMap<String, String>> {
+    if files.is_empty() {
+        None
+    } else {
+        Some(files.clone().into_iter().collect())
+    }
+}
+
+/// Wrap a dependency list, treating empty as unset.
+fn depends(list: &[String]) -> Option<cargo_packager::config::Dependencies> {
+    if list.is_empty() {
+        None
+    } else {
+        Some(cargo_packager::config::Dependencies::List(list.to_vec()))
+    }
+}
+
+/// Build the Debian-specific cargo-packager config.
+fn build_deb_config(linux: &crate::config::LinuxConfig) -> cargo_packager::config::DebianConfig {
+    let mut deb = cargo_packager::config::DebianConfig::default();
+    let cfg = linux.deb.clone().unwrap_or_default();
+
+    // [linux.deb].depends overrides the shared [linux].dependencies
+    deb.depends = depends(if cfg.depends.is_empty() {
+        &linux.dependencies
+    } else {
+        &cfg.depends
+    });
+    deb.section = cfg.section.clone();
+    deb.priority = cfg.priority.clone();
+    deb.desktop_template = cfg.desktop_template.clone();
+    deb.package_name = cfg.package_name.clone();
+    deb.files = file_map(&cfg.files);
+
+    deb
+}
+
+/// Build the AppImage-specific cargo-packager config.
+fn build_appimage_config(
+    linux: &crate::config::LinuxConfig,
+) -> cargo_packager::config::AppImageConfig {
+    let mut appimage = cargo_packager::config::AppImageConfig::default();
+    let cfg = linux.appimage.clone().unwrap_or_default();
+
+    let some_if_any = |v: &Vec<String>| (!v.is_empty()).then(|| v.clone());
+    appimage.libs = some_if_any(&cfg.libs);
+    appimage.bins = some_if_any(&cfg.bins);
+    appimage.excluded_libs = some_if_any(&cfg.excluded_libs);
+    appimage.linuxdeploy_plugins = file_map(&cfg.linuxdeploy_plugins);
+    appimage.files = file_map(&cfg.files);
+
+    appimage
+}
+
+/// Build the pacman-specific cargo-packager config.
+fn build_pacman_config(linux: &crate::config::LinuxConfig) -> cargo_packager::config::PacmanConfig {
+    let mut pacman = cargo_packager::config::PacmanConfig::default();
+    let cfg = linux.pacman.clone().unwrap_or_default();
+
+    // [linux.pacman].depends overrides the shared [linux].dependencies
+    pacman.depends = depends(if cfg.depends.is_empty() {
+        &linux.dependencies
+    } else {
+        &cfg.depends
+    });
+    let some_if_any = |v: &Vec<String>| (!v.is_empty()).then(|| v.clone());
+    pacman.provides = some_if_any(&cfg.provides);
+    pacman.conflicts = some_if_any(&cfg.conflicts);
+    pacman.replaces = some_if_any(&cfg.replaces);
+    pacman.source = some_if_any(&cfg.source);
+    pacman.files = file_map(&cfg.files);
+
+    pacman
 }
 
 /// Build the macOS-specific cargo-packager config.

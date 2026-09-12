@@ -396,10 +396,12 @@ name = "cargo-ship"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ar",
  "assert_cmd",
  "cargo-packager",
  "clap",
  "env_logger",
+ "flate2",
  "hex",
  "image",
  "log",
@@ -410,6 +412,7 @@ dependencies = [
  "schemars",
  "serde",
  "sha2",
+ "tar",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",

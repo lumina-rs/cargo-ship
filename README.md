@@ -70,40 +70,66 @@ description = "A beautiful desktop application"
 authors = ["Your Name"]
 license = "MIT"
 homepage = "https://example.com"
+# Formats to produce. One list can span platforms — each build takes the
+# formats its own platform can make.
+formats = ["app", "dmg", "deb", "appimage"]
+universal-binary = true
 
-[icon]
+[icons]
 # Provide one high-res source; cargo-ship generates all required sizes
 source = "assets/icon-1024.png"
 # Optional: provide platform-specific icons to skip generation
-# macos = "assets/icon.icns"
-# windows = "assets/icon.ico"
+# icns = "assets/icon.icns"
+# ico = "assets/icon.ico"
 
 [macos]
-minimum_version = "12.0"
+minimum-system-version = "12.0"
 category = "public.app-category.developer-tools"
-universal_binary = true
 # Code signing (omit to skip; set to "-" for ad-hoc signing)
-# signing_identity = "Developer ID Application: Name (TEAMID)"
-# notarize = true
-# apple_id = "you@example.com"
-# team_id = "TEAMID"
+# signing-identity = "Developer ID Application: Name (TEAMID)"
+# apple-id = "you@example.com"
+# team-id = "TEAMID"
 
 [windows]
-# installer = "nsis"  # or "msi"
-# signing_certificate = "cert.pfx"
-# timestamp_url = "http://timestamp.digicert.com"
+# installer = "nsis"  # or "wix"
+# certificate-path = "cert.pfx"
+# certificate-thumbprint = "..."
+# timestamp-url = "http://timestamp.digicert.com"
 
 [linux]
-formats = ["deb", "appimage"]
-desktop_category = "Utility"
-# dependencies = ["libc6", "libgcc-s1"]
+# Overrides package.formats for Linux builds
+formats = ["deb", "appimage", "pacman"]
+# Runtime dependencies, shared by the deb and pacman formats
+dependencies = ["libc6", "libgcc-s1"]
+# Desktop entry category: a freedesktop name ("Development", "Graphics",
+# "Utility", ...) or any category [macos] accepts
+category = "Utility"
+# Set false for CLI tools that should not appear in an application menu
+# desktop-entry = true
+
+# [linux.deb]
+# section = "devel"
+# priority = "optional"
+# depends = ["libc6"]            # overrides [linux].dependencies for deb
+# desktop-template = "assets/app.desktop"
+# package-name = "my-app"
+
+# [linux.appimage]
+# libs = ["libGL.so.1"]
+# bins = ["/usr/bin/xdg-open"]
+# excluded-libs = ["libnss3*"]
+
+# [linux.pacman]
+# depends = ["glibc"]            # overrides [linux].dependencies for pacman
+# provides = ["my-app"]
+# conflicts = ["my-app-git"]
 
 [web]
-# Build tool — "trunk" or "manual"
-tool = "trunk"
+# use-trunk = true
 optimize = true
-# pwa = true
-# pwa_name = "My App"
+# display-mode = "standalone"
+# theme-color = "#1a1a1a"
+# service-worker = true
 
 [hooks]
 # User-defined scripts at each pipeline stage
@@ -117,6 +143,8 @@ optimize = true
 # Additional files to include in the bundle
 # files = ["assets/themes/*.theme.toml", "assets/fonts/"]
 ```
+
+All keys are kebab-case.
 
 Build for the current platform:
 
