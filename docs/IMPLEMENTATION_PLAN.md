@@ -210,7 +210,7 @@ builds Debian archives in pure Rust, so this needs no `dpkg` on the host.
 **Status**: Planned
 **Goal**: Generate platform-matrix CI workflows.
 
-- [ ] **`cargo ship ci github`**: Generate `.github/workflows/release.yml` via minijinja — matrix of macOS/Windows/Linux runners, cargo install cargo-ship, cargo ship build, artifact upload to GitHub Releases
+- [ ] **`cargo ship ci github`**: Generate `.github/workflows/release.yml` via minijinja — matrix of macOS/Windows/Linux runners, cargo install cargo-ship-cli, cargo ship build, artifact upload to GitHub Releases
 - [ ] **`cargo ship ci gitlab`**: Generate `.gitlab-ci.yml` equivalent
 - [ ] **Secret documentation**: Generated workflows include comments listing which repository secrets to configure
 - [ ] **Tests**: Verify generated YAML structure

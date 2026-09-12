@@ -49,7 +49,7 @@ If cargo-packager alone covers your needs, use it directly — it's excellent. `
 ## Quick Start
 
 ```bash
-cargo install cargo-ship
+cargo install cargo-ship-cli
 ```
 
 Initialize configuration in an existing project:
@@ -262,7 +262,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo install cargo-ship
+      - run: cargo install cargo-ship-cli
       - run: cargo ship build --target macos
     env:
       SHIP_MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
@@ -274,7 +274,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo install cargo-ship
+      - run: cargo install cargo-ship-cli
       - run: cargo ship build --target windows
     env:
       SHIP_WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERT_BASE64 }}
@@ -284,7 +284,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo install cargo-ship
+      - run: cargo install cargo-ship-cli
       - run: cargo ship build --target linux
 ```
 
