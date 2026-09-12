@@ -1,0 +1,56 @@
+name: Bug report
+description: A build, bundle, sign or package step fails or produces the wrong artifact.
+labels: [bug]
+body:
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected and what you got
+      description: If an artifact was produced but is wrong, say what is wrong with it — .deb contents, .app layout, what the installer did.
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Which stage failed
+      options:
+        - compile
+        - icons
+        - bundle
+        - sign
+        - package
+        - "not sure"
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Ship.toml
+      description: The whole file, or the part that matters. Most bugs are in the mapping from this to cargo-packager's config.
+      render: toml
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Host and target
+      description: What you built on and what you built for. Say if it was a cross build or a macOS universal binary.
+      placeholder: Ubuntu 24.04 -> x86_64-unknown-linux-gnu
+    validations:
+      required: true
+  - type: dropdown
+    id: hooks
+    attributes:
+      label: Does it reproduce without hooks?
+      description: Hooks run between stages and can change the tree underneath a later one.
+      options:
+        - "Yes — no hooks configured, or reproduces without them"
+        - "No — only happens with hooks"
+        - "Not tested"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: cargo-ship version
+      description: Git commit or release.

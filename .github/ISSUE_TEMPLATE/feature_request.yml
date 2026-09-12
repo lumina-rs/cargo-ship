@@ -1,0 +1,15 @@
+name: Feature request
+description: Something cargo-ship should do that it can't today.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What were you trying to ship, and what stopped you?
+      description: Bundling itself belongs to cargo-packager, which we use as a library — a gap in the pipeline around it is ours.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What have you tried?

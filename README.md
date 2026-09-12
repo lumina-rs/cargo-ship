@@ -316,6 +316,10 @@ cargo-ship
 
 The key insight: cargo-packager handles the hardest platform-specific bundling logic (NSIS script generation, .deb archive construction, .app directory layout, DMG creation). We don't reimplement any of that. We orchestrate the full pipeline around it and fill the gaps it doesn't cover.
 
+## Contributing
+
+Bug reports and feature requests are welcome without a patch — open an [issue](https://github.com/lumina-rs/cargo-ship/issues). See [CONTRIBUTING.md](CONTRIBUTING.md) for what makes a packaging bug reproducible, the design constraints every change must keep, and the checks CI runs.
+
 ## AI built, human stewarded
 
 cargo-ship is written with AI, and stewarded by a person. Direction, architecture,
