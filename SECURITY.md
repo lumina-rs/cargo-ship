@@ -1,18 +1,16 @@
 # Security Policy
 
-## Reporting Vulnerabilities
+## Reporting a Vulnerability
 
-If you discover a security vulnerability in cargo-ship, please report it privately rather than opening a public issue.
+Report privately through [GitHub Security Advisories](https://github.com/lumina-rs/cargo-ship/security/advisories/new) — the **Report a vulnerability** button on the Security tab. Please don't open a public issue for a security problem.
 
-**Email:** security@example.com
+Include what you'd want if you were fixing it: what happens, the smallest `Ship.toml` and command that trigger it, and what you think the impact is. A proof of concept helps and is never required.
 
-Please include:
-- A description of the vulnerability
-- Steps to reproduce
-- Potential impact
-- Suggested fix (if any)
+This is a small project, so expect a person rather than a process: an acknowledgement within a few days, and an honest answer about severity and timing rather than a promised SLA. If a report turns out to be a plain bug, it moves to the public tracker with credit.
 
-We aim to acknowledge reports within 48 hours and provide a fix or mitigation within 7 days for critical issues.
+## Supported Versions
+
+Pre-1.0 and unreleased. Fixes land on `main`; there are no maintained release branches to backport to.
 
 ## Known Security Considerations
 
