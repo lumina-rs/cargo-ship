@@ -1,6 +1,8 @@
 # cargo-ship
 
-**From `cargo build` to installed application. Every platform. One command.**
+![cargo-ship — from cargo build to installed application](https://raw.githubusercontent.com/lumina-rs/cargo-ship/main/.github/splash.png)
+
+**Every platform. One command.**
 
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE)
 
