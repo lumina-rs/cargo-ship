@@ -69,16 +69,15 @@ pub fn generate_icons(
     let cache_dir = project_dir.join("target").join("ship-icons");
     let hash = hash_file(&source_path)?;
     let hash_file_path = cache_dir.join(".hash");
-    if hash_file_path.exists() {
-        if let Ok(cached_hash) = fs::read_to_string(&hash_file_path) {
-            if cached_hash.trim() == hash {
-                // Cache hit — find existing icons
-                let icons = find_cached_icons(&cache_dir, platform);
-                if !icons.is_empty() {
-                    emit(progress, "Icons cached, skipping generation");
-                    return Ok(IconOutput { icon_paths: icons });
-                }
-            }
+    if hash_file_path.exists()
+        && let Ok(cached_hash) = fs::read_to_string(&hash_file_path)
+        && cached_hash.trim() == hash
+    {
+        // Cache hit — find existing icons
+        let icons = find_cached_icons(&cache_dir, platform);
+        if !icons.is_empty() {
+            emit(progress, "Icons cached, skipping generation");
+            return Ok(IconOutput { icon_paths: icons });
         }
     }
 
@@ -153,10 +152,10 @@ fn generate_macos_icons(
             .arg(&iconset_dir)
             .status();
 
-        if let Ok(s) = status {
-            if s.success() {
-                return Ok(vec![icns_path]);
-            }
+        if let Ok(s) = status
+            && s.success()
+        {
+            return Ok(vec![icns_path]);
         }
         emit(progress, "iconutil failed, falling back to PNG icons");
     } else {

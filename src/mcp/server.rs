@@ -110,6 +110,12 @@ impl CargoShipMcpServer {
     }
 }
 
+impl Default for CargoShipMcpServer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[tool_router]
 impl CargoShipMcpServer {
     /// Initialize a Ship.toml configuration file in a project directory.

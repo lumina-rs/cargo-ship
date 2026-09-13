@@ -223,14 +223,14 @@ pub fn build_packager_config(
     }
 
     // Windows-specific config
-    if platform == Platform::Windows {
-        if let Some(ref win) = config.windows {
-            let mut win_cfg = cargo_packager::config::WindowsConfig::default();
-            win_cfg.digest_algorithm = win.digest_algorithm.clone();
-            win_cfg.certificate_thumbprint = win.certificate_thumbprint.clone();
-            win_cfg.timestamp_url = win.timestamp_url.clone();
-            packager_config.windows = Some(win_cfg);
-        }
+    if platform == Platform::Windows
+        && let Some(ref win) = config.windows
+    {
+        let mut win_cfg = cargo_packager::config::WindowsConfig::default();
+        win_cfg.digest_algorithm = win.digest_algorithm.clone();
+        win_cfg.certificate_thumbprint = win.certificate_thumbprint.clone();
+        win_cfg.timestamp_url = win.timestamp_url.clone();
+        packager_config.windows = Some(win_cfg);
     }
 
     Ok(packager_config)

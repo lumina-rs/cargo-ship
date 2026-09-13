@@ -1,13 +1,14 @@
+# cargo-deny configuration. Schema is cargo-deny 0.18+ (the `vulnerability`,
+# `notice`, and `unlicensed` keys of older versions were removed — advisories
+# and unlicensed crates are errors unconditionally now).
+
 [advisories]
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
-vulnerability = "deny"
-unmaintained = "warn"
+unmaintained = "workspace"
 yanked = "warn"
-notice = "warn"
 
 [licenses]
-unlicensed = "deny"
 allow = [
     "MIT",
     "Apache-2.0",
@@ -17,6 +18,10 @@ allow = [
     "Zlib",
     "Unicode-3.0",
     "Unicode-DFS-2016",
+    # option-ext, reached through cargo-packager → dirs → dirs-sys. MPL-2.0 is
+    # file-level copyleft: linking an unmodified crate carries no obligation
+    # beyond keeping its own source available.
+    "MPL-2.0",
 ]
 
 [bans]

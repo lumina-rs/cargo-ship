@@ -120,7 +120,10 @@ fn cmd_build(
     config_path: Option<PathBuf>,
     project_dir: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let project_dir = project_dir.unwrap_or_else(|| std::env::current_dir().expect("current dir"));
+    let project_dir = match project_dir {
+        Some(dir) => dir,
+        None => std::env::current_dir()?,
+    };
     let platform = match platform {
         Some(p) => parse_platform(&p)?,
         None => detect_platform(),
@@ -179,7 +182,10 @@ fn cmd_dry_run(
 }
 
 fn cmd_init(project_dir: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
-    let project_dir = project_dir.unwrap_or_else(|| std::env::current_dir().expect("current dir"));
+    let project_dir = match project_dir {
+        Some(dir) => dir,
+        None => std::env::current_dir()?,
+    };
     let result = cargo_ship::init::init_ship_toml(&project_dir)?;
     println!("Created {}", result.ship_toml_path.display());
     Ok(())

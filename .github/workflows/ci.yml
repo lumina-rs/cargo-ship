@@ -1,22 +1,37 @@
 name: CI
+
 on: [push, pull_request]
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo check --all-features
-      - run: cargo test --all-features
+      # cache-on-failure: the save step is otherwise skipped when the job
+      # fails, so a run that trips a lint after a cold build throws the whole
+      # build away and the next push starts cold again.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      # Clippy first: a lint failure then costs the cheap metadata pass
+      # instead of a full test build.
       - run: cargo clippy --all-features -- -D warnings
+      - run: cargo test --all-features
 
   security:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo install cargo-deny
+      # Prebuilt binaries. `cargo install` builds both tools from source on
+      # every run — roughly three minutes each, and it breaks whenever a
+      # transitive dependency of theirs stops compiling on stable.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-audit
       - run: cargo deny check
-      - run: cargo install cargo-audit
       - run: cargo audit

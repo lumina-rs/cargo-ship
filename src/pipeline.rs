@@ -97,9 +97,12 @@ impl ShipPipeline {
     ///
     /// Returns the list of artifacts produced.
     pub fn run(&self, platform: Platform) -> Result<Vec<PackageOutput>, crate::error::ShipError> {
-        let project_dir = self.project_dir.clone().unwrap_or_else(|| {
-            std::env::current_dir().expect("failed to get current directory")
-        });
+        let project_dir = match self.project_dir.clone() {
+            Some(dir) => dir,
+            None => std::env::current_dir().map_err(|e| crate::error::ShipError::Config {
+                message: format!("could not determine the current directory: {e}"),
+            })?,
+        };
 
         // Reject a bad format or category now rather than after paying for a
         // full release build.
