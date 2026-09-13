@@ -273,7 +273,10 @@ impl CargoShipMcpServer {
     }
 }
 
-#[tool_handler]
+// `router = self.tool_router`: as of rmcp 1.8 the attribute otherwise defaults
+// to `Self::tool_router()`, rebuilding the router on every call and leaving the
+// field we build in `new()` unread.
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for CargoShipMcpServer {
     fn get_info(&self) -> ServerInfo {
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(

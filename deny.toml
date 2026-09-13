@@ -2,9 +2,15 @@
 # `notice`, and `unlicensed` keys of older versions were removed — advisories
 # and unlicensed crates are errors unconditionally now).
 
+# cargo-deny builds its graph from default features only, which would hide the
+# optional `mcp` dependency tree — the one CI compiles with --all-features.
+[graph]
+all-features = true
+
+# No db-path here: cargo-deny defaults to ~/.cargo/advisory-dbs, and pointing
+# it at ~/.cargo/advisory-db instead collides with cargo-audit, which owns that
+# directory and refuses to run against a clone it did not make.
 [advisories]
-db-path = "~/.cargo/advisory-db"
-db-urls = ["https://github.com/rustsec/advisory-db"]
 unmaintained = "workspace"
 yanked = "warn"
 
