@@ -349,6 +349,75 @@ fn build_macos_config(config: &ShipConfig) -> cargo_packager::config::MacOsConfi
     macos
 }
 
+/// cargo-ship's default `.desktop` entry template.
+///
+/// cargo-packager's own default omits `StartupNotify`, and without that key a
+/// launcher does not hand the application a startup token — winit's
+/// `startup_notify` documentation names the key as the precondition for
+/// delivery. An application that reads the token still opens unfocused or
+/// behind the active window, because the desktop has nothing to distinguish it
+/// from a window that raised itself and falls back to a timing heuristic.
+///
+/// Everything else matches cargo-packager's template, so overriding it changes
+/// only this one key. The variables are the ones cargo-packager binds:
+/// `categories`, `comment`, `exec`, `exec_arg`, `icon`, `name`, `mime_type`.
+///
+/// There is deliberately no `StartupWMClass`. The entry is written as
+/// `{binary}.desktop`, and a toolkit's default application id is normally the
+/// binary name too, so the two already agree; a hardcoded value would only
+/// help an application that overrides its id, and would then be wrong for
+/// every application that does not.
+const DESKTOP_ENTRY_TEMPLATE: &str = r#"[Desktop Entry]
+Categories={{categories}}
+{{#if comment}}
+Comment={{comment}}
+{{/if}}
+Exec={{exec}} {{exec_arg}}
+Icon={{icon}}
+Name={{name}}
+StartupNotify=true
+Terminal=false
+Type=Application
+{{#if mime_type}}
+MimeType={{mime_type}}
+{{/if}}
+"#;
+
+/// Whether cargo-ship should supply [`DESKTOP_ENTRY_TEMPLATE`] for this build.
+///
+/// Only when a desktop entry is actually being generated and the project has
+/// not supplied a template of its own — a custom template is the author's
+/// business, including whatever it says about `StartupNotify`.
+fn needs_default_desktop_template(config: &cargo_packager::Config) -> bool {
+    let generating = config
+        .linux
+        .as_ref()
+        .is_some_and(|linux| linux.generate_desktop_entry);
+    let has_custom = config
+        .deb
+        .as_ref()
+        .is_some_and(|deb| deb.desktop_template.is_some());
+    generating && !has_custom
+}
+
+/// Write [`DESKTOP_ENTRY_TEMPLATE`] beside the build output and point the
+/// Debian config at it. AppImage and pacman read the same field, so one write
+/// covers every Linux format.
+fn apply_default_desktop_template(
+    config: &mut cargo_packager::Config,
+    out_dir: &Path,
+) -> Result<(), ShipError> {
+    let path = out_dir.join("desktop-entry.hbs");
+    std::fs::write(&path, DESKTOP_ENTRY_TEMPLATE).map_err(|e| ShipError::Io {
+        path: Some(path.clone()),
+        source: e,
+    })?;
+    if let Some(deb) = config.deb.as_mut() {
+        deb.desktop_template = Some(path);
+    }
+    Ok(())
+}
+
 /// Run the bundling stage via cargo-packager.
 pub fn bundle(
     config: &ShipConfig,
@@ -361,7 +430,7 @@ pub fn bundle(
 ) -> Result<BundleOutput, ShipError> {
     emit(progress, "Building packager configuration");
 
-    let packager_config = build_packager_config(
+    let mut packager_config = build_packager_config(
         config,
         platform,
         binary_path,
@@ -375,6 +444,13 @@ pub fn bundle(
         path: Some(packager_config.out_dir.clone()),
         source: e,
     })?;
+
+    // The template is written rather than embedded because cargo-packager
+    // takes it as a path, and it needs the output directory to exist first.
+    if needs_default_desktop_template(&packager_config) {
+        let out_dir = packager_config.out_dir.clone();
+        apply_default_desktop_template(&mut packager_config, &out_dir)?;
+    }
 
     emit(progress, "Invoking cargo-packager");
 
@@ -424,6 +500,100 @@ mod tests {
         assert!(parse_category("public.app-category.developer-tools").is_some());
         assert!(parse_category("DeveloperTool").is_some());
         assert!(parse_category("not-a-real-category").is_none());
+    }
+
+    /// The keys cargo-packager's own template sets, which ours must keep.
+    #[test]
+    fn default_desktop_template_keeps_upstream_keys() {
+        for key in [
+            "Categories={{categories}}",
+            "Comment={{comment}}",
+            "Exec={{exec}} {{exec_arg}}",
+            "Icon={{icon}}",
+            "Name={{name}}",
+            "Terminal=false",
+            "Type=Application",
+            "MimeType={{mime_type}}",
+        ] {
+            assert!(
+                DESKTOP_ENTRY_TEMPLATE.contains(key),
+                "default template dropped `{key}`"
+            );
+        }
+    }
+
+    /// The one key cargo-ship adds, and the reason this template exists.
+    #[test]
+    fn default_desktop_template_declares_startup_notify() {
+        assert!(DESKTOP_ENTRY_TEMPLATE.contains("\nStartupNotify=true\n"));
+    }
+
+    /// A hardcoded WM class would be wrong for any app that sets its own
+    /// application id; the entry name and the default id already agree.
+    #[test]
+    fn default_desktop_template_sets_no_wm_class() {
+        assert!(!DESKTOP_ENTRY_TEMPLATE.contains("StartupWMClass"));
+    }
+
+    fn linux_config(generate_desktop_entry: bool) -> cargo_packager::Config {
+        let mut config = cargo_packager::Config::default();
+        let mut linux = cargo_packager::config::LinuxConfig::default();
+        linux.generate_desktop_entry = generate_desktop_entry;
+        config.linux = Some(linux);
+        config.deb = Some(cargo_packager::config::DebianConfig::default());
+        config
+    }
+
+    #[test]
+    fn default_template_wanted_for_a_linux_entry() {
+        assert!(needs_default_desktop_template(&linux_config(true)));
+    }
+
+    #[test]
+    fn default_template_skipped_when_no_entry_is_generated() {
+        assert!(!needs_default_desktop_template(&linux_config(false)));
+    }
+
+    #[test]
+    fn default_template_never_overrides_a_custom_one() {
+        let mut config = linux_config(true);
+        if let Some(deb) = config.deb.as_mut() {
+            deb.desktop_template = Some(PathBuf::from("/tmp/mine.hbs"));
+        }
+        assert!(!needs_default_desktop_template(&config));
+    }
+
+    /// macOS and Windows builds never populate `linux`, so nothing is written.
+    #[test]
+    fn default_template_skipped_off_linux() {
+        assert!(!needs_default_desktop_template(
+            &cargo_packager::Config::default()
+        ));
+    }
+
+    #[test]
+    fn applying_the_template_writes_it_and_points_deb_at_it() {
+        let dir = std::env::temp_dir().join(format!(
+            "cargo-ship-desktop-template-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut config = linux_config(true);
+        apply_default_desktop_template(&mut config, &dir).unwrap();
+
+        let path = config
+            .deb
+            .as_ref()
+            .and_then(|deb| deb.desktop_template.clone())
+            .expect("deb template path");
+        assert_eq!(path, dir.join("desktop-entry.hbs"));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            DESKTOP_ENTRY_TEMPLATE
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

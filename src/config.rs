@@ -223,6 +223,11 @@ pub struct DebConfig {
     ///
     /// Available variables: `categories`, `comment`, `exec`, `exec_arg`,
     /// `icon`, `name` and `mime_type`.
+    ///
+    /// Replaces cargo-ship's default entry, which sets `StartupNotify=true`
+    /// so the desktop hands the application a startup activation token —
+    /// without that key the window opens unfocused or behind the active one.
+    /// A custom template should keep it.
     #[serde(default)]
     pub desktop_template: Option<PathBuf>,
 

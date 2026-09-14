@@ -383,6 +383,37 @@ fn desktop_entry_carries_freedesktop_category() {
 }
 
 #[test]
+fn desktop_entry_declares_startup_notify() {
+    let fixture = Fixture::new(
+        "ship-startup-notify-demo",
+        "[linux]\n\
+         formats = [\"deb\"]\n",
+    );
+
+    let artifacts = fixture.ship().expect("pipeline should produce a .deb");
+    let deb = Deb::read(&artifacts[0]);
+    let desktop = deb.text("usr/share/applications/ship-startup-notify-demo.desktop");
+
+    // Without this key the desktop hands the application no startup token, so
+    // the window it opens is judged by a timing heuristic and lands unfocused
+    // or behind the active window. cargo-packager's own template omits it.
+    assert!(
+        desktop.contains("StartupNotify=true"),
+        "expected StartupNotify=true in desktop entry:\n{desktop}"
+    );
+
+    // The keys inherited from cargo-packager's template must survive ours.
+    assert!(
+        desktop.contains("Type=Application"),
+        "expected Type=Application in desktop entry:\n{desktop}"
+    );
+    assert!(
+        desktop.contains("Terminal=false"),
+        "expected Terminal=false in desktop entry:\n{desktop}"
+    );
+}
+
+#[test]
 fn desktop_entry_can_be_suppressed_for_cli_tools() {
     let fixture = Fixture::new(
         "ship-cli-demo",
