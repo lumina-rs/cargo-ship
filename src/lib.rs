@@ -17,7 +17,6 @@
 //!
 //! [`cargo-packager`]: https://github.com/crabnebula-dev/cargo-packager
 
-#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod bundler;

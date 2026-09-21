@@ -62,6 +62,11 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"], option
 [features]
 mcp = ["dep:rmcp", "dep:tokio", "dep:schemars", "dep:tracing", "dep:tracing-subscriber"]
 
+[lints.rust]
+# `forbid`, not `deny`: no `#[allow]` inside the crate can lift it, and the
+# table covers every target (examples, tests, benches), not just the library.
+unsafe_code = "forbid"
+
 [lints.clippy]
 unwrap_used = "warn"
 expect_used = "warn"
