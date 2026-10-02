@@ -11,13 +11,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       # cache-on-failure: the save step is otherwise skipped when the job
       # fails, so a run that trips a lint after a cold build throws the whole
       # build away and the next push starts cold again.
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      # Clippy first: a lint failure then costs the cheap metadata pass
+      # Formatting first: it builds nothing, so a misformatted push fails in
+      # seconds.
+      - run: cargo fmt --check
+      # Clippy next: a lint failure then costs the cheap metadata pass
       # instead of a full test build.
       - run: cargo clippy --all-features -- -D warnings
       - run: cargo test --all-features
