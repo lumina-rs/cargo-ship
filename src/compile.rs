@@ -101,10 +101,7 @@ fn compile_single(
 
     if !binary_path.exists() {
         return Err(ShipError::Compile {
-            message: format!(
-                "expected binary not found at {}",
-                binary_path.display()
-            ),
+            message: format!("expected binary not found at {}", binary_path.display()),
             exit_code: None,
         });
     }
@@ -139,10 +136,7 @@ fn compile_universal(
     })?;
 
     let status = Command::new(lipo_path)
-        .args([
-            "-create",
-            "-output",
-        ])
+        .args(["-create", "-output"])
         .arg(&universal_path)
         .arg(&arm64)
         .arg(&x86)

@@ -71,8 +71,7 @@ identifier = "{identifier}"
 "#
     );
 
-    std::fs::write(&ship_toml, content)
-        .map_err(|e| format!("failed to write Ship.toml: {e}"))?;
+    std::fs::write(&ship_toml, content).map_err(|e| format!("failed to write Ship.toml: {e}"))?;
 
     Ok(InitResult {
         ship_toml_path: ship_toml,

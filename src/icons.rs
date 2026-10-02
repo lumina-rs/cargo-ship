@@ -3,8 +3,8 @@
 use crate::config::{IconConfig, Platform};
 use crate::error::ShipError;
 use crate::pipeline::PipelineEvent;
-use image::imageops::FilterType;
 use image::DynamicImage;
+use image::imageops::FilterType;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -213,15 +213,24 @@ fn generate_windows_ico(img: &DynamicImage, cache_dir: &Path) -> Result<Vec<Path
     // Encode all images into the ICO
     let ico_images: Vec<_> = images
         .iter()
-        .map(|(size, rgba)| image::codecs::ico::IcoFrame::as_png(rgba.as_raw(), *size, *size, image::ColorType::Rgba8.into()))
+        .map(|(size, rgba)| {
+            image::codecs::ico::IcoFrame::as_png(
+                rgba.as_raw(),
+                *size,
+                *size,
+                image::ColorType::Rgba8.into(),
+            )
+        })
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| ShipError::Icon {
             message: format!("failed to create ICO frames: {e}"),
         })?;
 
-    encoder.encode_images(&ico_images).map_err(|e| ShipError::Icon {
-        message: format!("failed to write ICO: {e}"),
-    })?;
+    encoder
+        .encode_images(&ico_images)
+        .map_err(|e| ShipError::Icon {
+            message: format!("failed to write ICO: {e}"),
+        })?;
 
     Ok(vec![ico_path])
 }
@@ -247,7 +256,11 @@ fn generate_linux_icons(img: &DynamicImage, cache_dir: &Path) -> Result<Vec<Path
 fn generate_web_icons(img: &DynamicImage, cache_dir: &Path) -> Result<Vec<PathBuf>, ShipError> {
     let mut paths = Vec::new();
 
-    for (name, size) in [("icon-192.png", 192u32), ("icon-512.png", 512), ("favicon-32.png", 32)] {
+    for (name, size) in [
+        ("icon-192.png", 192u32),
+        ("icon-512.png", 512),
+        ("favicon-32.png", 32),
+    ] {
         let resized = img.resize_exact(size, size, FilterType::Lanczos3);
         let path = cache_dir.join(name);
         resized.save(&path).map_err(|e| ShipError::Icon {

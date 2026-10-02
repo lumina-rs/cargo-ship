@@ -114,7 +114,8 @@ impl ShipPipeline {
             message: "Compiling with cargo build".into(),
         });
 
-        let compile_output = compile::compile(&self.config, platform, &project_dir, &self.progress)?;
+        let compile_output =
+            compile::compile(&self.config, platform, &project_dir, &self.progress)?;
 
         self.emit(PipelineEvent::StageCompleted {
             stage: Stage::Compile,
@@ -139,7 +140,8 @@ impl ShipPipeline {
             message: "Generating platform icons".into(),
         });
 
-        let icon_output = icons::generate_icons(&self.config.icons, platform, &project_dir, &self.progress)?;
+        let icon_output =
+            icons::generate_icons(&self.config.icons, platform, &project_dir, &self.progress)?;
 
         self.emit(PipelineEvent::StageCompleted {
             stage: Stage::Icons,
@@ -195,9 +197,7 @@ impl ShipPipeline {
             stage: Stage::Sign,
             message: "Code signing (handled by cargo-packager if configured)".into(),
         });
-        self.emit(PipelineEvent::StageCompleted {
-            stage: Stage::Sign,
-        });
+        self.emit(PipelineEvent::StageCompleted { stage: Stage::Sign });
 
         hooks::run_hooks(
             &self.config.hooks,
@@ -260,7 +260,11 @@ impl ShipPipeline {
         steps.push(PipelineStep {
             stage: Stage::Compile,
             description: "Compile with cargo build".into(),
-            hooks_after: self.config.hooks.resolve(HookStage::PostCompile, platform).to_vec(),
+            hooks_after: self
+                .config
+                .hooks
+                .resolve(HookStage::PostCompile, platform)
+                .to_vec(),
         });
 
         steps.push(PipelineStep {
@@ -272,19 +276,31 @@ impl ShipPipeline {
         steps.push(PipelineStep {
             stage: Stage::Bundle,
             description: format!("Bundle for {}", platform.as_str()),
-            hooks_after: self.config.hooks.resolve(HookStage::PostBundle, platform).to_vec(),
+            hooks_after: self
+                .config
+                .hooks
+                .resolve(HookStage::PostBundle, platform)
+                .to_vec(),
         });
 
         steps.push(PipelineStep {
             stage: Stage::Sign,
             description: "Code signing".into(),
-            hooks_after: self.config.hooks.resolve(HookStage::PostSign, platform).to_vec(),
+            hooks_after: self
+                .config
+                .hooks
+                .resolve(HookStage::PostSign, platform)
+                .to_vec(),
         });
 
         steps.push(PipelineStep {
             stage: Stage::Package,
             description: "Create distributable package".into(),
-            hooks_after: self.config.hooks.resolve(HookStage::PostPackage, platform).to_vec(),
+            hooks_after: self
+                .config
+                .hooks
+                .resolve(HookStage::PostPackage, platform)
+                .to_vec(),
         });
 
         steps
@@ -406,7 +422,9 @@ impl fmt::Display for PipelineEvent {
             PipelineEvent::StageStarted { stage, .. } => write!(f, "▶ {stage}"),
             PipelineEvent::StageCompleted { stage } => write!(f, "✓ {stage}"),
             PipelineEvent::HookStarted { command, .. } => write!(f, "  hook: {command}"),
-            PipelineEvent::HookCompleted { command, exit_code, .. } => {
+            PipelineEvent::HookCompleted {
+                command, exit_code, ..
+            } => {
                 write!(f, "  hook: {command} (exit {exit_code})")
             }
             PipelineEvent::Output { line, is_stderr } => {

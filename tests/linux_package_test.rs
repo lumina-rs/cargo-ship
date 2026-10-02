@@ -99,7 +99,11 @@ fn solid_png(size: u32) -> Vec<u8> {
 
     fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
-        out.extend_from_slice(&u32::try_from(data.len()).expect("chunk fits u32").to_be_bytes());
+        out.extend_from_slice(
+            &u32::try_from(data.len())
+                .expect("chunk fits u32")
+                .to_be_bytes(),
+        );
         out.extend_from_slice(kind);
         out.extend_from_slice(data);
         let mut crc = crc_table_digest(kind);
@@ -115,8 +119,7 @@ fn solid_png(size: u32) -> Vec<u8> {
     }
     let raw: Vec<u8> = scanline.repeat(size as usize);
 
-    let mut encoder =
-        flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
     encoder.write_all(&raw).expect("deflate");
     let compressed = encoder.finish().expect("finish deflate");
 
@@ -288,8 +291,7 @@ fn deb_contains_binary_desktop_entry_and_icons() {
 
     // Icons, generated from the single source PNG, at every hicolor size.
     for size in [16, 32, 48, 64, 128, 256, 512] {
-        let path =
-            format!("usr/share/icons/hicolor/{size}x{size}/apps/ship-deb-demo.png");
+        let path = format!("usr/share/icons/hicolor/{size}x{size}/apps/ship-deb-demo.png");
         assert!(
             deb.has(&path),
             "icon missing at {path}; .deb contains: {:?}",
@@ -451,7 +453,9 @@ fn pacman_pkgbuild_carries_package_relationships() {
          conflicts = [\"ship-pacman-demo-git\"]\n",
     );
 
-    let artifacts = fixture.ship().expect("pipeline should produce a pacman package");
+    let artifacts = fixture
+        .ship()
+        .expect("pipeline should produce a pacman package");
     assert_eq!(artifacts.len(), 1, "expected exactly one artifact");
 
     // cargo-packager emits the source tarball alongside a PKGBUILD.
@@ -530,7 +534,9 @@ fn unknown_category_is_rejected() {
         "[linux]\nformats = [\"deb\"]\ncategory = \"Developmnet\"\n",
     );
 
-    let err = fixture.ship().expect_err("a typo'd category should not be ignored");
+    let err = fixture
+        .ship()
+        .expect_err("a typo'd category should not be ignored");
 
     let message = err.to_string();
     assert!(
