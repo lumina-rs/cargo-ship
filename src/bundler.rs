@@ -111,13 +111,15 @@ fn category_for(
         return Ok(None);
     };
 
-    parse_category(cat).map(Some).ok_or_else(|| ShipError::Config {
-        message: format!(
-            "unknown category: {cat:?} (expected a freedesktop category such as \
+    parse_category(cat)
+        .map(Some)
+        .ok_or_else(|| ShipError::Config {
+            message: format!(
+                "unknown category: {cat:?} (expected a freedesktop category such as \
              \"Development\", \"Graphics\" or \"Utility\", or a macOS category \
              such as \"public.app-category.developer-tools\")"
-        ),
-    })
+            ),
+        })
 }
 
 /// Check the platform-dependent config that the bundler would otherwise only
@@ -320,7 +322,10 @@ fn build_macos_config(config: &ShipConfig) -> cargo_packager::config::MacOsConfi
 
     if let Some(ref cfg) = config.macos {
         macos.minimum_system_version = cfg.minimum_system_version.clone();
-        macos.entitlements = cfg.entitlements.as_ref().and_then(|p| p.to_str().map(String::from));
+        macos.entitlements = cfg
+            .entitlements
+            .as_ref()
+            .and_then(|p| p.to_str().map(String::from));
 
         // Signing identity: env var takes precedence
         macos.signing_identity = std::env::var("SHIP_MACOS_SIGNING_IDENTITY")
@@ -337,12 +342,13 @@ fn build_macos_config(config: &ShipConfig) -> cargo_packager::config::MacOsConfi
         let password = std::env::var("SHIP_APPLE_PASSWORD").ok();
 
         if let (Some(id), Some(pw), Some(team)) = (apple_id, password, team_id) {
-            macos.notarization_credentials =
-                Some(cargo_packager::config::MacOsNotarizationCredentials::AppleId {
+            macos.notarization_credentials = Some(
+                cargo_packager::config::MacOsNotarizationCredentials::AppleId {
                     apple_id: OsString::from(id),
                     password: OsString::from(pw),
                     team_id: OsString::from(team),
-                });
+                },
+            );
         }
     }
 
@@ -454,10 +460,9 @@ pub fn bundle(
 
     emit(progress, "Invoking cargo-packager");
 
-    let outputs =
-        cargo_packager::package(&packager_config).map_err(|e| ShipError::Bundle {
-            message: format!("{e}"),
-        })?;
+    let outputs = cargo_packager::package(&packager_config).map_err(|e| ShipError::Bundle {
+        message: format!("{e}"),
+    })?;
 
     let mut artifacts = Vec::new();
     let mut formats = Vec::new();
@@ -487,11 +492,26 @@ mod tests {
 
     #[test]
     fn parse_known_formats() {
-        assert!(matches!(parse_format("app"), Ok(cargo_packager::PackageFormat::App)));
-        assert!(matches!(parse_format("dmg"), Ok(cargo_packager::PackageFormat::Dmg)));
-        assert!(matches!(parse_format("nsis"), Ok(cargo_packager::PackageFormat::Nsis)));
-        assert!(matches!(parse_format("deb"), Ok(cargo_packager::PackageFormat::Deb)));
-        assert!(matches!(parse_format("appimage"), Ok(cargo_packager::PackageFormat::AppImage)));
+        assert!(matches!(
+            parse_format("app"),
+            Ok(cargo_packager::PackageFormat::App)
+        ));
+        assert!(matches!(
+            parse_format("dmg"),
+            Ok(cargo_packager::PackageFormat::Dmg)
+        ));
+        assert!(matches!(
+            parse_format("nsis"),
+            Ok(cargo_packager::PackageFormat::Nsis)
+        ));
+        assert!(matches!(
+            parse_format("deb"),
+            Ok(cargo_packager::PackageFormat::Deb)
+        ));
+        assert!(matches!(
+            parse_format("appimage"),
+            Ok(cargo_packager::PackageFormat::AppImage)
+        ));
         assert!(parse_format("unknown").is_err());
     }
 

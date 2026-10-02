@@ -695,16 +695,19 @@ pub fn validate_hook_path(project_root: &Path, hook: &str) -> Result<PathBuf, Sh
         return Err(ShipError::Hook {
             command: hook.into(),
             exit_code: -1,
-            stderr: Some(format!("hook path must be relative, got absolute path: {hook}")),
+            stderr: Some(format!(
+                "hook path must be relative, got absolute path: {hook}"
+            )),
         });
     }
 
-    let resolved = project_root.join(path).canonicalize().map_err(|e| {
-        ShipError::Io {
+    let resolved = project_root
+        .join(path)
+        .canonicalize()
+        .map_err(|e| ShipError::Io {
             path: Some(project_root.join(path)),
             source: e,
-        }
-    })?;
+        })?;
 
     // Canonicalize the project root too for consistent comparison
     let canonical_root = project_root.canonicalize().map_err(|e| ShipError::Io {
@@ -791,10 +794,7 @@ pub fn validate_config(config: &ShipConfig) -> Vec<ConfigWarning> {
 // ---------------------------------------------------------------------------
 
 /// Validate all hook script paths in the config against the project root.
-pub fn validate_all_hook_paths(
-    config: &ShipConfig,
-    project_root: &Path,
-) -> Result<(), ShipError> {
+pub fn validate_all_hook_paths(config: &ShipConfig, project_root: &Path) -> Result<(), ShipError> {
     let all_hooks = [
         &config.hooks.post_compile,
         &config.hooks.pre_bundle,
@@ -934,10 +934,7 @@ post-bundle = ["scripts/macos-fixup.sh"]
         assert_eq!(config.package.formats, vec!["app", "dmg"]);
 
         let macos = config.macos.as_ref().expect("macos section");
-        assert_eq!(
-            macos.minimum_system_version.as_deref(),
-            Some("12.0")
-        );
+        assert_eq!(macos.minimum_system_version.as_deref(), Some("12.0"));
         assert_eq!(
             macos.category.as_deref(),
             Some("public.app-category.developer-tools")
@@ -1054,16 +1051,22 @@ post-compile = ["global.sh"]
         let warnings = validate_config(&config);
         // Should warn about signing_identity, apple_id, team_id, certificate_path
         assert!(warnings.len() >= 4);
-        assert!(warnings
-            .iter()
-            .any(|w| w.message.contains("SHIP_MACOS_SIGNING_IDENTITY")));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.message.contains("SHIP_MACOS_SIGNING_IDENTITY"))
+        );
         assert!(warnings.iter().any(|w| w.message.contains("SHIP_APPLE_ID")));
-        assert!(warnings
-            .iter()
-            .any(|w| w.message.contains("SHIP_APPLE_TEAM_ID")));
-        assert!(warnings
-            .iter()
-            .any(|w| w.message.contains("SHIP_WINDOWS_CERTIFICATE_PATH")));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.message.contains("SHIP_APPLE_TEAM_ID"))
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.message.contains("SHIP_WINDOWS_CERTIFICATE_PATH"))
+        );
     }
 
     #[test]

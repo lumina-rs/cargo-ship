@@ -185,7 +185,13 @@ mod tests {
         let env = HookEnv {
             vars: Default::default(),
         };
-        let result = execute_hook("false", &env, Path::new("."), Duration::from_secs(10), &None);
+        let result = execute_hook(
+            "false",
+            &env,
+            Path::new("."),
+            Duration::from_secs(10),
+            &None,
+        );
         assert_ne!(result.unwrap(), 0);
     }
 
@@ -195,8 +201,7 @@ mod tests {
         let mut env = HookEnv {
             vars: Default::default(),
         };
-        env.vars
-            .insert("SHIP_TEST_VAR".into(), "hello".into());
+        env.vars.insert("SHIP_TEST_VAR".into(), "hello".into());
         let result = execute_hook(
             "test \"$SHIP_TEST_VAR\" = \"hello\"",
             &env,

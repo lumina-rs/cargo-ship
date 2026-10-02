@@ -5,7 +5,11 @@ use std::path::PathBuf;
 use std::process;
 
 #[derive(Parser)]
-#[command(name = "cargo-ship", version, about = "Build, bundle, sign, and distribute Rust applications")]
+#[command(
+    name = "cargo-ship",
+    version,
+    about = "Build, bundle, sign, and distribute Rust applications"
+)]
 struct Cli {
     /// When invoked as `cargo ship`, cargo passes "ship" as the first arg.
     #[arg(hide = true)]
@@ -92,7 +96,10 @@ fn parse_platform(s: &str) -> Result<Platform, String> {
     }
 }
 
-fn load_config(config_path: Option<PathBuf>, project_dir: &std::path::Path) -> Result<ShipConfig, Box<dyn std::error::Error>> {
+fn load_config(
+    config_path: Option<PathBuf>,
+    project_dir: &std::path::Path,
+) -> Result<ShipConfig, Box<dyn std::error::Error>> {
     let path = config_path.unwrap_or_else(|| project_dir.join("Ship.toml"));
 
     if !path.exists() {
@@ -131,7 +138,12 @@ fn cmd_build(
 
     let config = load_config(config_path, &project_dir)?;
 
-    println!("cargo-ship: building {} v{} for {}", config.package.name, config.package.version, platform.as_str());
+    println!(
+        "cargo-ship: building {} v{} for {}",
+        config.package.name,
+        config.package.version,
+        platform.as_str()
+    );
 
     let pipeline = ShipPipeline::new(config)
         .project_dir(&project_dir)
