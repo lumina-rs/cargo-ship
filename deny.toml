@@ -13,6 +13,19 @@ all-features = true
 [advisories]
 unmaintained = "workspace"
 yanked = "warn"
+# zip 0.6.6 arrives only through cargo-packager, whose latest release (0.11.8)
+# still requires zip ^0.6; its main branch is on the patched zip 9, unreleased.
+# All three advisories are in zip's own extract functions. cargo-packager never
+# calls them: its one use of zip unpacks the NSIS and WiX toolsets entry by
+# entry, skips any path enclosed_name() cannot confine, and writes each entry
+# as a plain file — no symlink created, no Unix mode applied. Remove these, and
+# their twins in .cargo/audit.toml, with the cargo-packager release that moves
+# to zip 9; cargo deny warns once an ignored advisory no longer matches.
+ignore = [
+    "RUSTSEC-2026-0367", # extraction keeps SUID/SGID bits
+    "RUSTSEC-2026-0368", # extract creates symlinks that leave the destination
+    "RUSTSEC-2026-0369", # extract applies permissions through symlinks
+]
 
 [licenses]
 allow = [
