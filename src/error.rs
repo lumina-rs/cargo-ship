@@ -77,4 +77,8 @@ pub enum ShipError {
         /// Underlying I/O error.
         source: std::io::Error,
     },
+
+    /// The pipeline was cancelled before completion.
+    #[error("build cancelled")]
+    Cancelled,
 }

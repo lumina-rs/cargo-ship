@@ -49,8 +49,16 @@ pub struct ShipConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct PackageConfig {
-    /// Application name.
+    /// Application display name.
     pub name: String,
+
+    /// Compiled Cargo binary name, when it differs from the display `name`.
+    ///
+    /// Defaults to `name` when omitted. Set this when `name` contains spaces or
+    /// punctuation that cannot be a Cargo binary name (e.g. `name = "Order History"`,
+    /// `binary-name = "order-history"`).
+    #[serde(default)]
+    pub binary_name: Option<String>,
 
     /// Application version (semver).
     pub version: String,
@@ -82,6 +90,16 @@ pub struct PackageConfig {
     /// Output formats to produce (e.g. ["app", "dmg", "deb"]).
     #[serde(default)]
     pub formats: Vec<String>,
+}
+
+impl PackageConfig {
+    /// Effective Cargo binary name (`binary_name` if set and non-empty, otherwise `name`).
+    pub fn binary_name(&self) -> &str {
+        self.binary_name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.name)
+    }
 }
 
 /// Icon generation settings.
@@ -493,6 +511,17 @@ pub enum Platform {
 }
 
 impl Platform {
+    /// The platform matching the current host operating system.
+    pub fn host() -> Self {
+        if cfg!(target_os = "macos") {
+            Platform::Macos
+        } else if cfg!(target_os = "windows") {
+            Platform::Windows
+        } else {
+            Platform::Linux
+        }
+    }
+
     /// Returns the string used in `SHIP_PLATFORM` env var and TOML keys.
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -638,6 +667,10 @@ impl HookEnv {
     pub fn new(config: &ShipConfig, platform: Platform, profile: &str) -> Self {
         let mut vars = BTreeMap::new();
         vars.insert("SHIP_PACKAGE_NAME".into(), config.package.name.clone());
+        vars.insert(
+            "SHIP_BINARY_NAME".into(),
+            config.package.binary_name().to_string(),
+        );
         vars.insert("SHIP_VERSION".into(), config.package.version.clone());
         vars.insert("SHIP_PLATFORM".into(), platform.as_str().into());
         vars.insert("SHIP_PROFILE".into(), profile.into());
@@ -1130,9 +1163,36 @@ post-compile = ["global.sh"]
         let config: ShipConfig = toml::from_str(MINIMAL_TOML).expect("parse");
         let env = HookEnv::new(&config, Platform::Macos, "release");
         assert_eq!(env.vars.get("SHIP_PACKAGE_NAME").unwrap(), "test-app");
+        assert_eq!(env.vars.get("SHIP_BINARY_NAME").unwrap(), "test-app");
         assert_eq!(env.vars.get("SHIP_VERSION").unwrap(), "0.1.0");
         assert_eq!(env.vars.get("SHIP_PLATFORM").unwrap(), "macos");
         assert_eq!(env.vars.get("SHIP_PROFILE").unwrap(), "release");
+    }
+
+    #[test]
+    fn binary_name_separates_display_name_from_cargo_binary() {
+        let config: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "Order History"
+binary-name = "order-history"
+version = "1.0.0"
+"#,
+        )
+        .expect("parse");
+        assert_eq!(config.package.name, "Order History");
+        assert_eq!(config.package.binary_name(), "order-history");
+
+        let env = HookEnv::new(&config, Platform::Linux, "release");
+        assert_eq!(env.vars.get("SHIP_PACKAGE_NAME").unwrap(), "Order History");
+        assert_eq!(env.vars.get("SHIP_BINARY_NAME").unwrap(), "order-history");
+    }
+
+    #[test]
+    fn binary_name_defaults_to_package_name() {
+        let config: ShipConfig = toml::from_str(MINIMAL_TOML).expect("parse");
+        assert_eq!(config.package.binary_name, None);
+        assert_eq!(config.package.binary_name(), "test-app");
     }
 
     #[test]

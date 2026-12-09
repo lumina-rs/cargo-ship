@@ -157,3 +157,119 @@ post-compile = ["scripts/nonexistent.sh"]
     let result = cargo_ship::config::validate_all_hook_paths(&config, dir.path());
     assert!(result.is_err());
 }
+
+// -- Streaming output, cancellation, optional icons, binary_name --
+
+#[test]
+fn pipeline_run_honors_cancel_token_before_compile() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let token = cargo_ship::pipeline::CancelToken::new();
+    token.cancel();
+
+    let err = ShipPipeline::new(minimal_config())
+        .project_dir(dir.path())
+        .cancel_token(token)
+        .run(Platform::host())
+        .expect_err("cancelled pipeline must fail");
+
+    assert!(matches!(err, cargo_ship::error::ShipError::Cancelled));
+}
+
+#[test]
+fn pipeline_streams_cargo_stderr_to_output_events() {
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let lines: Arc<Mutex<Vec<(String, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+    let lines_cb = Arc::clone(&lines);
+
+    let err = ShipPipeline::new(minimal_config())
+        .project_dir(dir.path())
+        .on_progress(move |ev| {
+            if let cargo_ship::pipeline::PipelineEvent::Output { line, is_stderr } = ev {
+                lines_cb.lock().expect("lock").push((line, is_stderr));
+            }
+        })
+        .run(Platform::host())
+        .expect_err("missing Cargo.toml should fail");
+
+    assert!(matches!(err, cargo_ship::error::ShipError::Compile { .. }));
+    let captured = lines.lock().expect("lock");
+    assert!(
+        captured
+            .iter()
+            .any(|(line, is_stderr)| *is_stderr && line.contains("Cargo.toml")),
+        "expected cargo's stderr line about Cargo.toml in PipelineEvent::Output, got: {captured:?}"
+    );
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn macos_app_builds_without_icon_and_with_spaced_display_name() {
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).expect("create src");
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"order-history\"\nversion = \"0.2.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .expect("write Cargo.toml");
+    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+
+    let config: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Order History"
+binary-name = "order-history"
+version = "0.2.0"
+identifier = "com.example.order-history"
+formats = ["app"]
+"#,
+    )
+    .expect("parse ShipConfig");
+
+    let warnings: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let warnings_cb = Arc::clone(&warnings);
+    let stderr_lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let stderr_cb = Arc::clone(&stderr_lines);
+
+    let outputs = ShipPipeline::new(config)
+        .project_dir(root)
+        .on_progress(move |ev| match ev {
+            cargo_ship::pipeline::PipelineEvent::Warning { message } => {
+                warnings_cb.lock().expect("lock").push(message);
+            }
+            cargo_ship::pipeline::PipelineEvent::Output { line, is_stderr } if is_stderr => {
+                stderr_cb.lock().expect("lock").push(line);
+            }
+            _ => {}
+        })
+        .run(Platform::Macos)
+        .expect("iconless macOS .app with spaced display name should build");
+
+    assert_eq!(outputs.len(), 1);
+    let app_path = &outputs[0].path;
+    assert!(
+        app_path.ends_with("Order History.app"),
+        "unexpected bundle path: {}",
+        app_path.display()
+    );
+    assert!(
+        app_path.join("Contents/MacOS/order-history").exists(),
+        "expected compiled binary inside .app bundle"
+    );
+    assert!(
+        !warnings.lock().expect("lock").is_empty(),
+        "expected iconless warning"
+    );
+    assert!(
+        stderr_lines
+            .lock()
+            .expect("lock")
+            .iter()
+            .any(|l| l.contains("Compiling") || l.contains("Finished")),
+        "expected streamed cargo output lines"
+    );
+}

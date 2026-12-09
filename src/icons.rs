@@ -1,14 +1,15 @@
 //! Icon generation — one source PNG to all platform icon formats.
 
+use crate::compile;
 use crate::config::{IconConfig, Platform};
 use crate::error::ShipError;
 use crate::pipeline::PipelineEvent;
+use crate::process::{CancelToken, ProgressCallback, RunOutcome, run_streaming};
 use image::DynamicImage;
 use image::imageops::FilterType;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 /// Result of the icon generation stage.
 #[derive(Debug, Clone)]
@@ -20,13 +21,30 @@ pub struct IconOutput {
 /// Run the icon generation stage.
 ///
 /// If pre-built .icns/.ico are specified in config, returns those directly.
+/// If no icon source is configured, emits [`PipelineEvent::Warning`] and
+/// returns an empty [`IconOutput`] so projects can ship before icons exist.
 /// Otherwise generates icons from the source PNG.
 pub fn generate_icons(
     icon_config: &IconConfig,
     platform: Platform,
     project_dir: &Path,
-    progress: &Option<Arc<dyn Fn(PipelineEvent) + Send + Sync>>,
+    progress: &Option<ProgressCallback>,
 ) -> Result<IconOutput, ShipError> {
+    generate_icons_with_cancel(icon_config, platform, project_dir, progress, None)
+}
+
+/// Run the icon generation stage with optional cooperative cancellation.
+pub fn generate_icons_with_cancel(
+    icon_config: &IconConfig,
+    platform: Platform,
+    project_dir: &Path,
+    progress: &Option<ProgressCallback>,
+    cancel: Option<&CancelToken>,
+) -> Result<IconOutput, ShipError> {
+    if let Some(tok) = cancel {
+        tok.check()?;
+    }
+
     // Check for pre-built icons first
     match platform {
         Platform::Macos => {
@@ -52,11 +70,17 @@ pub fn generate_icons(
         _ => {}
     }
 
-    // Need a source PNG to generate from
-    let source = icon_config.source.as_ref().ok_or_else(|| ShipError::Icon {
-        message: "no icon source specified — set icons.source in Ship.toml to a 1024x1024 PNG"
-            .into(),
-    })?;
+    // No icon source configured: warn and bundle without an application icon.
+    let Some(source) = icon_config.source.as_ref() else {
+        if let Some(cb) = progress {
+            cb(PipelineEvent::Warning {
+                message: "No icon source configured — bundling without an application icon".into(),
+            });
+        }
+        return Ok(IconOutput {
+            icon_paths: Vec::new(),
+        });
+    };
 
     let source_path = project_dir.join(source);
     if !source_path.exists() {
@@ -66,7 +90,7 @@ pub fn generate_icons(
     }
 
     // Check cache
-    let cache_dir = project_dir.join("target").join("ship-icons");
+    let cache_dir = compile::target_dir(project_dir).join("ship-icons");
     let hash = hash_file(&source_path)?;
     let hash_file_path = cache_dir.join(".hash");
     if hash_file_path.exists()
@@ -94,7 +118,7 @@ pub fn generate_icons(
     })?;
 
     let icon_paths = match platform {
-        Platform::Macos => generate_macos_icons(&img, &cache_dir, progress)?,
+        Platform::Macos => generate_macos_icons(&img, &cache_dir, progress, cancel)?,
         Platform::Windows => generate_windows_ico(&img, &cache_dir)?,
         Platform::Linux => generate_linux_icons(&img, &cache_dir)?,
         Platform::Web => generate_web_icons(&img, &cache_dir)?,
@@ -113,7 +137,8 @@ pub fn generate_icons(
 fn generate_macos_icons(
     img: &DynamicImage,
     cache_dir: &Path,
-    progress: &Option<Arc<dyn Fn(PipelineEvent) + Send + Sync>>,
+    progress: &Option<ProgressCallback>,
+    cancel: Option<&CancelToken>,
 ) -> Result<Vec<PathBuf>, ShipError> {
     let iconset_dir = cache_dir.join("AppIcon.iconset");
     fs::create_dir_all(&iconset_dir).map_err(|e| ShipError::Io {
@@ -146,18 +171,20 @@ fn generate_macos_icons(
     // Try iconutil to produce .icns
     let icns_path = cache_dir.join("AppIcon.icns");
     if let Ok(iconutil) = which::which("iconutil") {
-        let status = std::process::Command::new(iconutil)
-            .args(["--convert", "icns", "--output"])
+        let mut cmd = std::process::Command::new(iconutil);
+        cmd.args(["--convert", "icns", "--output"])
             .arg(&icns_path)
-            .arg(&iconset_dir)
-            .status();
+            .arg(&iconset_dir);
 
-        if let Ok(s) = status
-            && s.success()
-        {
-            return Ok(vec![icns_path]);
+        match run_streaming(&mut cmd, progress, cancel, None, None)? {
+            RunOutcome::Cancelled => return Err(ShipError::Cancelled),
+            RunOutcome::Exited(outcome) if outcome.success => {
+                return Ok(vec![icns_path]);
+            }
+            RunOutcome::Exited(_) | RunOutcome::TimedOut => {
+                emit(progress, "iconutil failed, falling back to PNG icons");
+            }
         }
-        emit(progress, "iconutil failed, falling back to PNG icons");
     } else {
         emit(
             progress,
@@ -315,11 +342,49 @@ fn hash_file(path: &Path) -> Result<String, ShipError> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn emit(progress: &Option<Arc<dyn Fn(PipelineEvent) + Send + Sync>>, msg: &str) {
+fn emit(progress: &Option<ProgressCallback>, msg: &str) {
     if let Some(cb) = progress {
         cb(PipelineEvent::Output {
             line: msg.to_string(),
             is_stderr: false,
         });
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn unset_icon_source_warns_and_returns_empty_output() {
+        let warnings: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let warnings_cb = Arc::clone(&warnings);
+        let progress: Option<ProgressCallback> = Some(Arc::new(move |ev| {
+            if let PipelineEvent::Warning { message } = ev {
+                warnings_cb.lock().unwrap().push(message);
+            }
+        }));
+
+        let output = generate_icons(
+            &IconConfig::default(),
+            Platform::Linux,
+            Path::new("."),
+            &progress,
+        )
+        .expect("unset icon should not error");
+        assert!(output.icon_paths.is_empty());
+        assert_eq!(warnings.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn explicit_missing_icon_source_still_errors() {
+        let cfg = IconConfig {
+            source: Some(PathBuf::from("assets/does-not-exist.png")),
+            ..IconConfig::default()
+        };
+        let err = generate_icons(&cfg, Platform::Linux, Path::new("."), &None).unwrap_err();
+        assert!(matches!(err, ShipError::Icon { .. }));
     }
 }

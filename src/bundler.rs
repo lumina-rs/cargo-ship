@@ -1,12 +1,13 @@
 //! Bundler — maps ShipConfig to cargo-packager's Config and invokes packaging.
 
+use crate::compile;
 use crate::config::{Platform, ShipConfig};
 use crate::error::ShipError;
 use crate::pipeline::PipelineEvent;
+use crate::process::ProgressCallback;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 /// Result of the bundling stage.
 #[derive(Debug, Clone)]
@@ -144,8 +145,8 @@ pub fn build_packager_config(
 ) -> Result<cargo_packager::Config, ShipError> {
     let pkg = &config.package;
 
-    // Determine output directory
-    let out_dir = project_dir.join("target").join("ship");
+    // Determine output directory (honouring CARGO_TARGET_DIR when set)
+    let out_dir = compile::target_dir(project_dir).join("ship");
 
     // Determine formats. `formats_for` picks the platform's own list over
     // the package-level one and rejects a list this platform cannot build,
@@ -158,8 +159,9 @@ pub fn build_packager_config(
         Some(fmts?)
     };
 
-    // Binary: cargo-packager resolves from binaries_dir
-    let binary = cargo_packager::config::Binary::new(&pkg.name).main(true);
+    // Binary: cargo-packager resolves from binaries_dir using the compiled
+    // Cargo binary name, which may differ from the user-facing `product_name`.
+    let binary = cargo_packager::config::Binary::new(pkg.binary_name()).main(true);
 
     // Icon paths as strings (cargo-packager expects string paths/globs)
     let icons: Vec<String> = icon_paths
@@ -219,7 +221,7 @@ pub fn build_packager_config(
         let mut linux_cfg = cargo_packager::config::LinuxConfig::default();
         linux_cfg.generate_desktop_entry = linux.desktop_entry;
         packager_config.linux = Some(linux_cfg);
-        packager_config.deb = Some(build_deb_config(&linux));
+        packager_config.deb = Some(build_deb_config(&linux, pkg));
         packager_config.appimage = Some(build_appimage_config(&linux));
         packager_config.pacman = Some(build_pacman_config(&linux));
     }
@@ -258,8 +260,39 @@ fn depends(list: &[String]) -> Option<cargo_packager::config::Dependencies> {
     }
 }
 
+/// Sanitize a binary/crate name into a valid Debian control `Package` name
+/// (lowercase ASCII letters, digits, `+`, `-`, `.`, starting with alphanumeric).
+fn debian_package_slug(raw: &str) -> Option<String> {
+    let mut slug = String::with_capacity(raw.len());
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() || matches!(lower, '+' | '.') {
+            slug.push(lower);
+            prev_dash = false;
+        } else if !slug.is_empty() && !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = slug.trim_matches('-');
+    if trimmed.len() >= 2
+        && trimmed
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
 /// Build the Debian-specific cargo-packager config.
-fn build_deb_config(linux: &crate::config::LinuxConfig) -> cargo_packager::config::DebianConfig {
+fn build_deb_config(
+    linux: &crate::config::LinuxConfig,
+    pkg: &crate::config::PackageConfig,
+) -> cargo_packager::config::DebianConfig {
     let mut deb = cargo_packager::config::DebianConfig::default();
     let cfg = linux.deb.clone().unwrap_or_default();
 
@@ -272,7 +305,13 @@ fn build_deb_config(linux: &crate::config::LinuxConfig) -> cargo_packager::confi
     deb.section = cfg.section.clone();
     deb.priority = cfg.priority.clone();
     deb.desktop_template = cfg.desktop_template.clone();
-    deb.package_name = cfg.package_name.clone();
+    // When `binary-name` separates the display name from the Cargo binary
+    // (e.g. "Order History" vs "order-history"), default the Debian Package
+    // field to the sanitized binary slug so dpkg never sees spaces or capitals.
+    deb.package_name = cfg
+        .package_name
+        .clone()
+        .or_else(|| pkg.binary_name.as_deref().and_then(debian_package_slug));
     deb.files = file_map(&cfg.files);
 
     deb
@@ -379,7 +418,9 @@ Categories={{categories}}
 Comment={{comment}}
 {{/if}}
 Exec={{exec}} {{exec_arg}}
+{{#if icon}}
 Icon={{icon}}
+{{/if}}
 Name={{name}}
 StartupNotify=true
 Terminal=false
@@ -432,7 +473,7 @@ pub fn bundle(
     icon_paths: &[PathBuf],
     target_triple: &str,
     project_dir: &Path,
-    progress: &Option<Arc<dyn Fn(PipelineEvent) + Send + Sync>>,
+    progress: &Option<ProgressCallback>,
 ) -> Result<BundleOutput, ShipError> {
     emit(progress, "Building packager configuration");
 
@@ -477,7 +518,7 @@ pub fn bundle(
     Ok(BundleOutput { artifacts, formats })
 }
 
-fn emit(progress: &Option<Arc<dyn Fn(PipelineEvent) + Send + Sync>>, msg: &str) {
+fn emit(progress: &Option<ProgressCallback>, msg: &str) {
     if let Some(cb) = progress {
         cb(PipelineEvent::Output {
             line: msg.to_string(),
@@ -643,5 +684,39 @@ identifier = "com.example.test"
         assert_eq!(cfg.version, "1.0.0");
         assert_eq!(cfg.identifier.as_deref(), Some("com.example.test"));
         assert!(cfg.macos.is_some());
+    }
+
+    #[test]
+    fn build_config_separates_display_name_and_binary_name() {
+        let ship_config: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "Order History"
+binary-name = "order-history"
+version = "1.0.0"
+identifier = "com.example.order-history"
+"#,
+        )
+        .unwrap();
+
+        let binary_path = Path::new("/tmp/target/release/order-history");
+        let cfg = build_packager_config(
+            &ship_config,
+            Platform::Linux,
+            binary_path,
+            &[],
+            "x86_64-unknown-linux-gnu",
+            Path::new("/tmp/project"),
+        )
+        .unwrap();
+
+        assert_eq!(cfg.product_name, "Order History");
+        assert_eq!(cfg.binaries.len(), 1);
+        assert_eq!(cfg.binaries[0].path, Path::new("order-history"));
+        assert_eq!(
+            cfg.deb.as_ref().and_then(|d| d.package_name.as_deref()),
+            Some("order-history")
+        );
+        assert!(cfg.icons.is_none());
     }
 }

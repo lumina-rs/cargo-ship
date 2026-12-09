@@ -53,6 +53,21 @@ enum Commands {
         #[arg(short = 'd', long)]
         project_dir: Option<PathBuf>,
     },
+
+    /// Check which target platforms this host can build.
+    Doctor {
+        /// Check a single platform (macos, windows, linux, web). Omit to check all.
+        #[arg(short, long)]
+        platform: Option<String>,
+
+        /// Optional path to Ship.toml so config-specific tools are checked.
+        #[arg(short, long)]
+        config: Option<PathBuf>,
+
+        /// Project directory (used to locate Ship.toml if present).
+        #[arg(short = 'd', long)]
+        project_dir: Option<PathBuf>,
+    },
 }
 
 fn main() {
@@ -68,6 +83,11 @@ fn main() {
         } => cmd_build(platform, config, project_dir),
         Commands::DryRun { platform, config } => cmd_dry_run(platform, config),
         Commands::Init { project_dir } => cmd_init(project_dir),
+        Commands::Doctor {
+            platform,
+            config,
+            project_dir,
+        } => cmd_doctor(platform, config, project_dir),
     };
 
     if let Err(e) = result {
@@ -77,13 +97,7 @@ fn main() {
 }
 
 fn detect_platform() -> Platform {
-    if cfg!(target_os = "macos") {
-        Platform::Macos
-    } else if cfg!(target_os = "windows") {
-        Platform::Windows
-    } else {
-        Platform::Linux
-    }
+    Platform::host()
 }
 
 fn parse_platform(s: &str) -> Result<Platform, String> {
@@ -200,5 +214,36 @@ fn cmd_init(project_dir: Option<PathBuf>) -> Result<(), Box<dyn std::error::Erro
     };
     let result = cargo_ship::init::init_ship_toml(&project_dir)?;
     println!("Created {}", result.ship_toml_path.display());
+    Ok(())
+}
+
+fn cmd_doctor(
+    platform: Option<String>,
+    config_path: Option<PathBuf>,
+    project_dir: Option<PathBuf>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let project_dir = match project_dir {
+        Some(dir) => dir,
+        None => std::env::current_dir()?,
+    };
+
+    let config = match config_path {
+        Some(path) => Some(load_config(Some(path), &project_dir)?),
+        None if project_dir.join("Ship.toml").exists() => Some(load_config(None, &project_dir)?),
+        None => None,
+    };
+
+    let reports = match platform {
+        Some(p) => vec![cargo_ship::preflight::preflight(
+            parse_platform(&p)?,
+            config.as_ref(),
+        )],
+        None => cargo_ship::preflight::preflight_all(config.as_ref()),
+    };
+
+    for report in &reports {
+        print!("{report}");
+    }
+
     Ok(())
 }

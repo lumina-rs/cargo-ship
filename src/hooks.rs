@@ -3,9 +3,9 @@
 use crate::config::{HookEnv, HookStage, HooksConfig, Platform};
 use crate::error::ShipError;
 use crate::pipeline::PipelineEvent;
+use crate::process::{CancelToken, ProgressCallback, RunOutcome, run_streaming};
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
 use std::time::Duration;
 
 /// Execute all hooks for a given stage.
@@ -18,7 +18,28 @@ pub fn run_hooks(
     platform: Platform,
     env: &HookEnv,
     project_dir: &Path,
-    progress: &Option<Arc<dyn Fn(PipelineEvent) + Send + Sync>>,
+    progress: &Option<ProgressCallback>,
+) -> Result<(), ShipError> {
+    run_hooks_with_cancel(
+        hooks_config,
+        stage,
+        platform,
+        env,
+        project_dir,
+        progress,
+        None,
+    )
+}
+
+/// Execute all hooks for a given stage with optional cooperative cancellation.
+pub fn run_hooks_with_cancel(
+    hooks_config: &HooksConfig,
+    stage: HookStage,
+    platform: Platform,
+    env: &HookEnv,
+    project_dir: &Path,
+    progress: &Option<ProgressCallback>,
+    cancel: Option<&CancelToken>,
 ) -> Result<(), ShipError> {
     let commands = hooks_config.resolve(stage, platform);
     if commands.is_empty() {
@@ -28,6 +49,10 @@ pub fn run_hooks(
     let timeout = Duration::from_secs(hooks_config.timeout);
 
     for cmd in commands {
+        if let Some(tok) = cancel {
+            tok.check()?;
+        }
+
         if let Some(cb) = progress {
             cb(PipelineEvent::HookStarted {
                 hook_stage: stage,
@@ -35,7 +60,8 @@ pub fn run_hooks(
             });
         }
 
-        let exit_code = execute_hook(cmd, env, project_dir, timeout, progress)?;
+        let (exit_code, stderr_tail) =
+            execute_hook(cmd, env, project_dir, timeout, progress, cancel)?;
 
         if let Some(cb) = progress {
             cb(PipelineEvent::HookCompleted {
@@ -49,7 +75,7 @@ pub fn run_hooks(
             return Err(ShipError::Hook {
                 command: cmd.clone(),
                 exit_code,
-                stderr: None,
+                stderr: (!stderr_tail.is_empty()).then_some(stderr_tail),
             });
         }
     }
@@ -57,14 +83,15 @@ pub fn run_hooks(
     Ok(())
 }
 
-/// Execute a single hook command and return its exit code.
+/// Execute a single hook command, streaming output live, and return `(exit_code, stderr_tail)`.
 fn execute_hook(
     command: &str,
     env: &HookEnv,
     project_dir: &Path,
     timeout: Duration,
-    progress: &Option<Arc<dyn Fn(PipelineEvent) + Send + Sync>>,
-) -> Result<i32, ShipError> {
+    progress: &Option<ProgressCallback>,
+    cancel: Option<&CancelToken>,
+) -> Result<(i32, String), ShipError> {
     let mut cmd = if cfg!(target_os = "windows") {
         let mut c = Command::new("cmd");
         c.args(["/C", command]);
@@ -78,77 +105,28 @@ fn execute_hook(
     cmd.current_dir(project_dir);
     cmd.envs(&env.vars);
 
-    // Capture output for streaming
-    cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::piped());
-
-    let child = cmd.spawn().map_err(|e| ShipError::Io {
-        path: Some(project_dir.to_path_buf()),
-        source: e,
-    })?;
-
-    // Wait with timeout
-    let output = wait_with_timeout(child, timeout, command)?;
-
-    // Stream output lines to progress callback
-    if let Some(cb) = progress {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        for line in stdout.lines() {
-            cb(PipelineEvent::Output {
-                line: line.to_string(),
-                is_stderr: false,
-            });
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        for line in stderr.lines() {
-            cb(PipelineEvent::Output {
-                line: line.to_string(),
-                is_stderr: true,
-            });
-        }
-    }
-
-    Ok(output.status.code().unwrap_or(-1))
-}
-
-/// Wait for a child process with a timeout.
-fn wait_with_timeout(
-    child: std::process::Child,
-    timeout: Duration,
-    command: &str,
-) -> Result<std::process::Output, ShipError> {
-    // For simplicity, use wait_with_output with a thread-based timeout.
-    // std::process::Child doesn't have native timeout support.
-    let (tx, rx) = std::sync::mpsc::channel();
-    let handle = std::thread::spawn(move || {
-        let child = child;
-        let result = child.wait_with_output();
-        let _ = tx.send(result);
-    });
-
-    match rx.recv_timeout(timeout) {
-        Ok(result) => {
-            let _ = handle.join();
-            result.map_err(|e| ShipError::Io {
-                path: None,
-                source: e,
-            })
-        }
-        Err(_) => {
-            // Timeout — the thread still owns the child, which will be killed on drop
-            Err(ShipError::Hook {
-                command: command.to_string(),
-                exit_code: -1,
-                stderr: Some(format!(
-                    "hook timed out after {} seconds",
-                    timeout.as_secs()
-                )),
-            })
-        }
+    match run_streaming(
+        &mut cmd,
+        progress,
+        cancel,
+        Some(timeout),
+        Some(project_dir.to_path_buf()),
+    )? {
+        RunOutcome::Cancelled => Err(ShipError::Cancelled),
+        RunOutcome::TimedOut => Err(ShipError::Hook {
+            command: command.to_string(),
+            exit_code: -1,
+            stderr: Some(format!(
+                "hook timed out after {} seconds",
+                timeout.as_secs()
+            )),
+        }),
+        RunOutcome::Exited(outcome) => Ok((outcome.exit_code.unwrap_or(-1), outcome.stderr_tail)),
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use crate::config::ShipConfig;
@@ -175,8 +153,16 @@ mod tests {
         let env = HookEnv {
             vars: Default::default(),
         };
-        let result = execute_hook("true", &env, Path::new("."), Duration::from_secs(10), &None);
-        assert_eq!(result.unwrap(), 0);
+        let (code, _) = execute_hook(
+            "true",
+            &env,
+            Path::new("."),
+            Duration::from_secs(10),
+            &None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
     }
 
     #[test]
@@ -185,14 +171,16 @@ mod tests {
         let env = HookEnv {
             vars: Default::default(),
         };
-        let result = execute_hook(
+        let (code, _) = execute_hook(
             "false",
             &env,
             Path::new("."),
             Duration::from_secs(10),
             &None,
-        );
-        assert_ne!(result.unwrap(), 0);
+            None,
+        )
+        .unwrap();
+        assert_ne!(code, 0);
     }
 
     #[test]
@@ -202,13 +190,35 @@ mod tests {
             vars: Default::default(),
         };
         env.vars.insert("SHIP_TEST_VAR".into(), "hello".into());
-        let result = execute_hook(
+        let (code, _) = execute_hook(
             "test \"$SHIP_TEST_VAR\" = \"hello\"",
             &env,
             Path::new("."),
             Duration::from_secs(10),
             &None,
-        );
-        assert_eq!(result.unwrap(), 0);
+            None,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn hook_honors_cancel_token() {
+        let env = HookEnv {
+            vars: Default::default(),
+        };
+        let token = CancelToken::new();
+        token.cancel();
+        let err = execute_hook(
+            "echo should-not-run",
+            &env,
+            Path::new("."),
+            Duration::from_secs(10),
+            &None,
+            Some(&token),
+        )
+        .unwrap_err();
+        assert!(matches!(err, ShipError::Cancelled));
     }
 }

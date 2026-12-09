@@ -67,13 +67,7 @@ fn resolve_platform(platform: Option<&str>) -> Result<Platform, String> {
 }
 
 fn detect_platform() -> Platform {
-    if cfg!(target_os = "macos") {
-        Platform::Macos
-    } else if cfg!(target_os = "windows") {
-        Platform::Windows
-    } else {
-        Platform::Linux
-    }
+    Platform::host()
 }
 
 fn load_config(project_dir: &std::path::Path) -> Result<ShipConfig, String> {

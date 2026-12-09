@@ -36,6 +36,11 @@ use crate::compile;
 use crate::config::{HookEnv, HookStage, Platform, ShipConfig};
 use crate::hooks;
 use crate::icons;
+pub use crate::preflight::{
+    PreflightReport, Requirement, RequirementStatus, preflight, preflight_all,
+};
+pub use crate::process::CancelToken;
+use crate::process::ProgressCallback;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -51,7 +56,8 @@ use std::sync::Arc;
 pub struct ShipPipeline {
     config: ShipConfig,
     project_dir: Option<PathBuf>,
-    progress: Option<Arc<dyn Fn(PipelineEvent) + Send + Sync>>,
+    progress: Option<ProgressCallback>,
+    cancel_token: Option<CancelToken>,
 }
 
 impl ShipPipeline {
@@ -64,6 +70,7 @@ impl ShipPipeline {
             config,
             project_dir: None,
             progress: None,
+            cancel_token: None,
         }
     }
 
@@ -89,6 +96,20 @@ impl ShipPipeline {
         self
     }
 
+    /// Attach a cooperative [`CancelToken`] checked between stages and while
+    /// waiting on child processes (`cargo`, `lipo`, `iconutil`, hooks).
+    pub fn cancel_token(mut self, token: CancelToken) -> Self {
+        self.cancel_token = Some(token);
+        self
+    }
+
+    fn check_cancelled(&self) -> Result<(), crate::error::ShipError> {
+        if let Some(ref tok) = self.cancel_token {
+            tok.check()?;
+        }
+        Ok(())
+    }
+
     /// Run the full pipeline for the given platform.
     ///
     /// Executes: compile → post-compile hooks → icons → pre-bundle hooks
@@ -97,6 +118,9 @@ impl ShipPipeline {
     ///
     /// Returns the list of artifacts produced.
     pub fn run(&self, platform: Platform) -> Result<Vec<PackageOutput>, crate::error::ShipError> {
+        self.check_cancelled()?;
+        let cancel = self.cancel_token.as_ref();
+
         let project_dir = match self.project_dir.clone() {
             Some(dir) => dir,
             None => std::env::current_dir().map_err(|e| crate::error::ShipError::Config {
@@ -109,55 +133,72 @@ impl ShipPipeline {
         bundler::validate_for(&self.config, platform)?;
 
         // --- Stage 1: Compile ---
+        self.check_cancelled()?;
         self.emit(PipelineEvent::StageStarted {
             stage: Stage::Compile,
             message: "Compiling with cargo build".into(),
         });
 
-        let compile_output =
-            compile::compile(&self.config, platform, &project_dir, &self.progress)?;
+        let compile_output = compile::compile_with_cancel(
+            &self.config,
+            platform,
+            &project_dir,
+            &self.progress,
+            cancel,
+        )?;
 
         self.emit(PipelineEvent::StageCompleted {
             stage: Stage::Compile,
         });
 
         // Post-compile hooks
+        self.check_cancelled()?;
         let mut hook_env = HookEnv::new(&self.config, platform, "release")
             .with_binary_path(&compile_output.binary_path)
             .with_target_triple(&compile_output.target_triple);
-        hooks::run_hooks(
+        hooks::run_hooks_with_cancel(
             &self.config.hooks,
             HookStage::PostCompile,
             platform,
             &hook_env,
             &project_dir,
             &self.progress,
+            cancel,
         )?;
 
         // --- Stage 2: Icons ---
+        self.check_cancelled()?;
         self.emit(PipelineEvent::StageStarted {
             stage: Stage::Icons,
             message: "Generating platform icons".into(),
         });
 
-        let icon_output =
-            icons::generate_icons(&self.config.icons, platform, &project_dir, &self.progress)?;
+        let icon_output = icons::generate_icons_with_cancel(
+            &self.config.icons,
+            platform,
+            &project_dir,
+            &self.progress,
+            cancel,
+        )?;
 
         self.emit(PipelineEvent::StageCompleted {
             stage: Stage::Icons,
         });
 
         // Pre-bundle hooks
-        hooks::run_hooks(
+        self.check_cancelled()?;
+        hooks::run_hooks_with_cancel(
             &self.config.hooks,
             HookStage::PreBundle,
             platform,
             &hook_env,
             &project_dir,
             &self.progress,
+            cancel,
         )?;
 
         // --- Stage 3: Bundle ---
+        self.check_cancelled()?;
         self.emit(PipelineEvent::StageStarted {
             stage: Stage::Bundle,
             message: format!("Bundling for {}", platform.as_str()),
@@ -178,39 +219,44 @@ impl ShipPipeline {
         });
 
         // Post-bundle hooks
+        self.check_cancelled()?;
         if let Some(first_artifact) = bundle_output.artifacts.first() {
             hook_env = hook_env.with_bundle_path(first_artifact);
         }
-        hooks::run_hooks(
+        hooks::run_hooks_with_cancel(
             &self.config.hooks,
             HookStage::PostBundle,
             platform,
             &hook_env,
             &project_dir,
             &self.progress,
+            cancel,
         )?;
 
         // --- Stage 4: Sign ---
         // Signing is handled by cargo-packager when signing_identity is set.
         // We still emit the stage events for consistency and hook support.
+        self.check_cancelled()?;
         self.emit(PipelineEvent::StageStarted {
             stage: Stage::Sign,
             message: "Code signing (handled by cargo-packager if configured)".into(),
         });
         self.emit(PipelineEvent::StageCompleted { stage: Stage::Sign });
 
-        hooks::run_hooks(
+        hooks::run_hooks_with_cancel(
             &self.config.hooks,
             HookStage::PostSign,
             platform,
             &hook_env,
             &project_dir,
             &self.progress,
+            cancel,
         )?;
 
         // --- Stage 5: Package ---
         // Packaging (DMG, etc.) was also done in the bundle stage by cargo-packager
         // when formats like "dmg" are requested. This stage emits events and runs hooks.
+        self.check_cancelled()?;
         self.emit(PipelineEvent::StageStarted {
             stage: Stage::Package,
             message: "Finalizing packages".into(),
@@ -238,13 +284,14 @@ impl ShipPipeline {
             stage: Stage::Package,
         });
 
-        hooks::run_hooks(
+        hooks::run_hooks_with_cancel(
             &self.config.hooks,
             HookStage::PostPackage,
             platform,
             &hook_env,
             &project_dir,
             &self.progress,
+            cancel,
         )?;
 
         Ok(outputs)
