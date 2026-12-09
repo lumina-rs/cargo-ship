@@ -15,16 +15,25 @@ unmaintained = "workspace"
 yanked = "warn"
 # zip 0.6.6 arrives only through cargo-packager, whose latest release (0.11.8)
 # still requires zip ^0.6; its main branch is on the patched zip 9, unreleased.
-# All three advisories are in zip's own extract functions. cargo-packager never
-# calls them: its one use of zip unpacks the NSIS and WiX toolsets entry by
-# entry, skips any path enclosed_name() cannot confine, and writes each entry
-# as a plain file — no symlink created, no Unix mode applied. Remove these, and
-# their twins in .cargo/audit.toml, with the cargo-packager release that moves
-# to zip 9; cargo deny warns once an ignored advisory no longer matches.
+# All six zip advisories are unreachable here: cargo-packager never calls
+# ZipArchive::extract or ZipStreamReader (it iterates central-directory entries
+# individually, skips any path enclosed_name() cannot confine, and writes plain
+# files with no symlinks or Unix modes), and enables only `zip`'s `deflate`
+# feature (not `aes-crypto`). Remove these, and their twins in .cargo/audit.toml,
+# with the cargo-packager release that moves to zip 9; cargo deny warns once an
+# ignored advisory no longer matches.
+#
+# rmcp 1.8.0's RUSTSEC-2026-0462 affects only the Streamable HTTP client
+# transports; cargo-ship's optional `mcp` feature enables only `server`,
+# `macros`, and `transport-io` (stdio server, no HTTP client).
 ignore = [
-    "RUSTSEC-2026-0367", # extraction keeps SUID/SGID bits
-    "RUSTSEC-2026-0368", # extract creates symlinks that leave the destination
-    "RUSTSEC-2026-0369", # extract applies permissions through symlinks
+    "RUSTSEC-2026-0367", # zip: extraction keeps SUID/SGID bits
+    "RUSTSEC-2026-0368", # zip: extract creates symlinks that leave the destination
+    "RUSTSEC-2026-0369", # zip: extract applies permissions through symlinks
+    "RUSTSEC-2026-0429", # zip: ZipArchive::extract aborts on oversized symlink entry
+    "RUSTSEC-2026-0545", # zip: WinZip AES auth code check (aes-crypto feature not enabled)
+    "RUSTSEC-2026-0548", # zip: ZipStreamReader local-header mismatch (ZipStreamReader unused)
+    "RUSTSEC-2026-0462", # rmcp: Streamable HTTP client response buffering (stdio server only)
 ]
 
 [licenses]
