@@ -181,17 +181,17 @@ builds Debian archives in pure Rust, so this needs no `dpkg` on the host.
 - [ ] **End-to-end testing**: Test with real signing identity and notarization credentials
 
 ## Phase 5: WASM / Web Distribution
-**Status**: Planned
+**Status**: Complete
 **Goal**: Produce optimized, deployable WASM bundles. This is entirely cargo-ship — cargo-packager doesn't cover web targets.
 
-- [ ] **Trunk integration**: Detect Trunk project (presence of `index.html` with trunk directives), invoke `trunk build --release`
-- [ ] **Manual pipeline**: For non-Trunk projects: `cargo build --release --target wasm32-unknown-unknown` → `wasm-bindgen` → output directory
-- [ ] **wasm-opt**: Invoke `wasm-opt -Oz` on the output `.wasm` file if `wasm-opt` is available
-- [ ] **Size optimization hints**: Warn if Cargo profile doesn't set `opt-level = "z"`, `lto = true`, etc.
-- [ ] **PWA manifest**: Generate `manifest.json` with name, icons (from Phase 3), display mode, theme color via minijinja template
-- [ ] **Service worker**: Generate a basic cache-first service worker for offline support
-- [ ] **Output directory**: Collect everything into `dist/web/`
-- [ ] **Tests**: Verify manifest generation, service worker content
+- [x] **Trunk integration**: Detect Trunk project (presence of `index.html` with `data-trunk` directives), invoke `trunk build --release --dist <out_dir>` (`src/web.rs`)
+- [x] **Manual pipeline**: For non-Trunk projects: `cargo build --release --target wasm32-unknown-unknown` → `wasm-bindgen --target web` → output directory
+- [x] **wasm-opt**: Invoke `wasm-opt -Oz` on the output `.wasm` file if `wasm-opt` is available (non-fatal warning if absent)
+- [x] **Size optimization hints**: Warn if `Cargo.toml` `[profile.release]` doesn't set `opt-level = "z"` or `"s"`
+- [x] **PWA manifest**: Generate `manifest.json` with name, icons (from Phase 3), display mode, theme color
+- [x] **Service worker**: Generate a basic cache-first `sw.js` when `[web].service-worker = true`
+- [x] **Output directory**: Collect everything into `<target-dir>/ship/web/` with recursive `size_bytes`
+- [x] **Tests**: Mode detection, `.wasm` stem normalization, `manifest.json` escaping & icons, `sw.js` generation, recursive dir size, `dry_run(Platform::Web)`, and cancellation
 
 ## Phase 6: Additional Linux Formats
 **Status**: Planned

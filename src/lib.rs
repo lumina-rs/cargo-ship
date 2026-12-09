@@ -9,7 +9,8 @@
 //! - **Streaming output & cancellation**: live stdout/stderr delivery through [`pipeline::PipelineEvent::Output`] and cooperative [`pipeline::CancelToken`]
 //! - **Host preflight**: [`preflight::preflight`] and `cargo ship doctor` check OS, rustup targets, and platform tools up front
 //! - **Universal binaries**: macOS `lipo` for arm64 + x86_64
-//! - **Icon generation**: optional single PNG → .icns, .ico, hicolor PNGs (cached by SHA-256)
+//! - **Icon generation**: optional single PNG → .icns, .ico, hicolor PNGs, PWA icons (cached by SHA-256)
+//! - **WASM/PWA**: web distribution via Trunk or `cargo build` + `wasm-bindgen` + optional `wasm-opt`, with `manifest.json` and optional `sw.js`
 //! - **Unified config**: `Ship.toml` mapping down to cargo-packager's Config
 //!
 //! Both a CLI tool and a library — works as `cargo ship` on the command line,
