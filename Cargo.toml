@@ -30,8 +30,11 @@ name = "cargo_ship"
 path = "src/lib.rs"
 
 [dependencies]
-# Bundling engine — handles .app, .dmg, NSIS, MSI, .deb, AppImage
-cargo-packager = { version = "0.11", default-features = false }
+# Bundling engine — handles .app, .dmg, NSIS, MSI, .deb, AppImage.
+# `default-features = false` drops cargo-packager's CLI binary deps while
+# keeping `rustls-tls` so HTTPS tool downloads (create-dmg, linuxdeploy,
+# NSIS/WiX) work without requiring system OpenSSL.
+cargo-packager = { version = "0.11", default-features = false, features = ["rustls-tls"] }
 
 # CLI
 clap = { version = "4", features = ["derive"] }

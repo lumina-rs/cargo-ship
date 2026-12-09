@@ -41,6 +41,10 @@ allow = [
     # file-level copyleft: linking an unmodified crate carries no obligation
     # beyond keeping its own source available.
     "MPL-2.0",
+    # webpki-roots, reached through cargo-packager (rustls-tls) → ureq.
+    # Community Data License Agreement Permissive 2.0 covers Mozilla's CA root
+    # certificate bundle.
+    "CDLA-Permissive-2.0",
 ]
 
 [bans]
