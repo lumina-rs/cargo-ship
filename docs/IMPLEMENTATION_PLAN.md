@@ -15,8 +15,8 @@ cargo-ship adds value in three areas:
 **Status**: Complete
 **Goal**: Parse configuration and establish the CLI skeleton.
 
-- [x] **CLI skeleton**: `clap` derive-based with subcommands: `build`, `dry-run`, `init` (`src/main.rs`)
-- [x] **Ship.toml types**: `ShipConfig` with sections: `PackageConfig`, `IconConfig`, `MacosConfig`, `WindowsConfig`, `LinuxConfig`, `WebConfig`, `AssetConfig` (`src/config.rs`)
+- [x] **CLI skeleton**: `clap` derive-based with subcommands: `build`, `dry-run`, `init`, `doctor` (`src/main.rs`)
+- [x] **Ship.toml types**: `ShipConfig` with sections: `PackageConfig` (including optional `binary-name` separate from display `name`), `IconConfig`, `MacosConfig`, `WindowsConfig`, `LinuxConfig`, `WebConfig`, `AssetConfig` (`src/config.rs`)
 - [x] **Config parsing**: Read `Ship.toml` (primary) with `toml` crate
 - [x] **Config mapping**: `ShipConfig → cargo_packager::Config` conversion (`src/bundler.rs`) — maps Ship.toml fields to cargo-packager's Config struct, MacOsConfig, WindowsConfig, etc.
 - [x] **Credential resolution**: Environment variables (`SHIP_MACOS_SIGNING_IDENTITY`, `SHIP_APPLE_ID`, `SHIP_APPLE_TEAM_ID`, `SHIP_APPLE_PASSWORD`) override config file values for CI
@@ -93,7 +93,8 @@ compile ──▶ [post-compile] ──▶ icons ──▶ [pre-bundle] ──�
 - [x] **Single-target compile**: Invoke `cargo build --release --target <triple>` (`src/compile.rs`)
 - [x] **macOS dual compile**: Build for both `aarch64-apple-darwin` and `x86_64-apple-darwin` when `universal_binary = true`
 - [x] **Universal binary creation**: Invoke `lipo -create` to merge both architectures into `target/universal-apple-darwin/release/`
-- [x] **Build output discovery**: Locate compiled binary in `target/<triple>/release/`, honouring `CARGO_TARGET_DIR` (`build.target-dir` in `.cargo/config.toml` is still not read)
+- [x] **Streaming output & cancellation**: `src/process.rs` pipes stdout/stderr live into `PipelineEvent::Output` for `cargo build`, `lipo`, `iconutil`, and hooks, and honours `CancelToken` (returning `ShipError::Cancelled`)
+- [x] **Build output discovery**: Locate compiled binary in `target/<triple>/release/` (with `.exe` on Windows), honouring `CARGO_TARGET_DIR` across `compile`, `icons`, and `bundler` (`build.target-dir` in `.cargo/config.toml` is still not read)
 
 ### Remaining work
 - [ ] **Workspace support**: `--package` flag for workspaces; auto-detect binary name from `Cargo.toml`
@@ -109,7 +110,8 @@ compile ──▶ [post-compile] ──▶ icons ──▶ [pre-bundle] ──�
 - [x] **Linux hicolor**: Generate PNGs at standard sizes (16, 32, 48, 64, 128, 256, 512px)
 - [x] **Web**: Generate 192px + 512px PNGs for PWA manifest, 32px favicon
 - [x] **Passthrough**: Skip generation if pre-built `.icns`/`.ico` files are specified in config
-- [x] **Caching**: Hash source PNG with SHA-256; skip regeneration if unchanged (stored in `target/ship-icons/.hash`)
+- [x] **Optional icons**: Unset `icons.source` emits `PipelineEvent::Warning` and bundles without an icon (explicit missing paths still error)
+- [x] **Caching**: Hash source PNG with SHA-256; skip regeneration if unchanged (stored in `<target-dir>/ship-icons/.hash`)
 - [x] **Integration**: Pass generated icon paths into `cargo_packager::Config.icons`
 
 ### Remaining work
@@ -221,10 +223,11 @@ builds Debian archives in pure Rust, so this needs no `dpkg` on the host.
 
 - [x] **Public API**: `ShipPipeline::new(config: ShipConfig) -> ShipPipeline`
 - [x] **Build method**: `pipeline.run(platform: Platform) -> Result<Vec<PackageOutput>>`
-- [x] **Progress callbacks**: `pipeline.on_progress(|event: PipelineEvent| { ... })` for UI progress display
+- [x] **Progress & cancellation**: `pipeline.on_progress(|event: PipelineEvent| { ... })` + `pipeline.cancel_token(CancelToken)`
+- [x] **Host preflight**: `preflight(platform, config)` / `preflight_all(config)` (`src/preflight.rs`) and `cargo ship doctor`
 - [x] **Dry run**: `pipeline.dry_run(platform) -> Vec<PipelineStep>` — returns what would execute without running anything
 - [x] **Programmatic config**: `ShipConfig` can be constructed in code without reading any files
-- [x] **Tests**: Full pipeline dry-run verification, error propagation test
+- [x] **Tests**: Full pipeline dry-run, streaming stderr, cancellation, optional icons, `binary-name`, preflight matrix, and live macOS `.app` packaging
 
 ## Phase 9: GUI
 **Status**: Planned (after CLI pipeline is proven)

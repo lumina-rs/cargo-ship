@@ -4,49 +4,58 @@
 
 **Every platform. One command.**
 
-[![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE-MIT)
 
 ---
 
-The hardest part of shipping a desktop application isn't writing the code — it's getting a signed, notarized, properly-packaged artifact into the user's hands. Every platform has its own bundle format, signing ceremony, and distribution channel. The [Rust GUI ecosystem has identified this as a systemic gap](https://epage.github.io/blog/2023/08/are-we-gui-build-yet/) — `cargo build` gives you a binary, but a binary is not an application.
+The hardest part of shipping a desktop application isn't writing the code — it's getting a properly packaged artifact into the user's hands. Every platform has its own bundle format, icon set, metadata, and signing flow. The [Rust GUI ecosystem has identified this as a systemic gap](https://epage.github.io/blog/2023/08/are-we-gui-build-yet/) — `cargo build` gives you a binary, but a binary is not an application.
 
-`cargo ship` closes that gap.
+`cargo ship` orchestrates the pipeline from `cargo build` to a distributable desktop package, both as a CLI (`cargo ship`) and as a Rust library (`cargo_ship`).
 
 ## What It Does
 
 ```
 cargo ship build
     ↓
-┌─────────────────────────────────────────────────────┐
-│  macOS:    MyApp.dmg (universal, signed, notarized) │
-│  Windows:  MyApp-setup.exe (NSIS, signed)           │
-│  Linux:    myapp.deb, MyApp.AppImage                │
-│  Web:      dist/ (WASM, optimized, PWA-ready)       │
-└─────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────┐
+│  macOS:    MyApp.app, MyApp.dmg (universal via lipo)      │
+│  Linux:    myapp.deb, MyApp.AppImage, pacman              │
+│  Windows:  NSIS / WiX MSI (via cargo-packager)            │
+│  Web:      WASM / PWA bundle (planned — Phase 5)          │
+└───────────────────────────────────────────────────────────┘
 ```
 
-One configuration file. One command. Platform-appropriate output.
+One configuration file (`Ship.toml`). One command. Platform-appropriate output.
 
 ## Built on cargo-packager
 
-The bundling engine is [cargo-packager](https://github.com/crabnebula-dev/cargo-packager) — extracted from Tauri's bundler, battle-tested across 83 releases, with support for macOS (.app, .dmg), Windows (NSIS, MSI), and Linux (.deb, AppImage). We use it as a library, not a fork.
+The bundling engine is [cargo-packager](https://github.com/crabnebula-dev/cargo-packager) — extracted from Tauri's bundler, with support for macOS (`.app`, `.dmg`), Windows (NSIS, WiX MSI), and Linux (`.deb`, AppImage, pacman). We use it as a library, not a fork.
 
-`cargo-ship` adds what cargo-packager doesn't cover:
+`cargo-ship` adds what `cargo-packager` doesn't cover:
 
 | Feature | cargo-packager | cargo-ship |
 |---------|---------------|------------|
-| .app, .dmg, NSIS, MSI, .deb, AppImage | Yes | Yes (via cargo-packager) |
+| `.app`, `.dmg`, NSIS, MSI, `.deb`, AppImage, pacman | Yes | Yes (via cargo-packager) |
+| Full pipeline (compile → icons → bundle → sign → package) | No (bundle only) | Yes |
 | macOS universal binaries (`lipo`) | No | Yes |
-| Icon generation from single PNG | No | Yes |
-| Full pipeline (compile → bundle → sign → distribute) | No (bundle only) | Yes |
-| Pipeline hooks (post-compile, pre-bundle, etc.) | No | Yes |
-| WASM / PWA targets | No | Yes |
-| .rpm, Flatpak | No | Planned |
-| CI workflow generation | No | Yes |
-| Ship.toml unified config | No | Yes |
-| Library API for build tools | N/A | Yes |
+| Icon generation from a single PNG (cached by SHA-256) | No | Yes (optional) |
+| Pipeline hooks (`post-compile`, `pre-bundle`, `post-bundle`, `post-sign`, `post-package`) | No | Yes |
+| Host capability preflight (`cargo ship doctor`) | No | Yes |
+| Streaming subprocess output & cooperative cancellation | No | Yes |
+| `Ship.toml` unified config (strict kebab-case keys) | No | Yes |
+| Programmatic library API for build tools | Bundler only | Yes |
+| WASM / PWA target | No | Planned |
+| `.rpm`, Flatpak, portable `.exe` | No | Planned |
+| CI workflow template generation | No | Planned |
 
-If cargo-packager alone covers your needs, use it directly — it's excellent. `cargo-ship` wraps it to provide the full pipeline from source to distributable artifact.
+If `cargo-packager` alone covers your needs, use it directly — it's excellent. `cargo-ship` wraps it to provide the full pipeline from source to distributable artifact.
+
+## Platform Status
+
+- **Linux (`.deb`, pacman):** verified end-to-end (pure-Rust `.deb` packaging, hicolor icons, `.desktop` entry with `StartupNotify=true`). AppImage mapping is wired through `cargo-packager`.
+- **macOS (`.app`, `.dmg`, universal binary):** `.app` bundling (including spaced display names via `binary-name` and optional icons) verified end-to-end; `.dmg`, `lipo`, codesigning, and Apple ID notarization credentials are wired through `cargo-packager`.
+- **Windows (NSIS, WiX MSI):** config mapping wired through `cargo-packager` (not yet verified end-to-end on a Windows runner; portable `.exe` and standalone `signtool` are planned).
+- **Web (WASM / PWA):** `Ship.toml` `[web]` config and `cargo ship doctor --platform web` preflight checks are implemented; the build/PWA pipeline itself is planned (Phase 5).
 
 ## Quick Start
 
@@ -54,21 +63,29 @@ If cargo-packager alone covers your needs, use it directly — it's excellent. `
 cargo install cargo-ship-cli
 ```
 
-Initialize configuration in an existing project:
+Check which targets your current machine can build:
+
+```bash
+cargo ship doctor
+```
+
+Initialize configuration in an existing Rust project:
 
 ```bash
 cd my-app
 cargo ship init
 ```
 
-This creates a `Ship.toml` with sensible defaults drawn from your `Cargo.toml`:
+This creates a `Ship.toml` with defaults drawn from your `Cargo.toml`. A full example:
 
 ```toml
 [package]
 name = "My App"
+# Compiled Cargo binary name when it differs from the display name
+binary-name = "my-app"
 identifier = "com.example.my-app"
 version = "0.1.0"
-description = "A beautiful desktop application"
+description = "A desktop application"
 authors = ["Your Name"]
 license = "MIT"
 homepage = "https://example.com"
@@ -78,7 +95,8 @@ formats = ["app", "dmg", "deb", "appimage"]
 universal-binary = true
 
 [icons]
-# Provide one high-res source; cargo-ship generates all required sizes
+# Optional: omit `source` to bundle without an icon (emits a warning).
+# Provide one high-res PNG (1024x1024 recommended) to generate all sizes:
 source = "assets/icon-1024.png"
 # Optional: provide platform-specific icons to skip generation
 # icns = "assets/icon.icns"
@@ -87,7 +105,7 @@ source = "assets/icon-1024.png"
 [macos]
 minimum-system-version = "12.0"
 category = "public.app-category.developer-tools"
-# Code signing (omit to skip; set to "-" for ad-hoc signing)
+# Code signing (prefer SHIP_* env vars in CI; set to "-" for ad-hoc signing)
 # signing-identity = "Developer ID Application: Name (TEAMID)"
 # apple-id = "you@example.com"
 # team-id = "TEAMID"
@@ -127,6 +145,7 @@ category = "Utility"
 # conflicts = ["my-app-git"]
 
 [web]
+# Parsed for the planned Phase 5 Web/PWA pipeline
 # use-trunk = true
 optimize = true
 # display-mode = "standalone"
@@ -146,73 +165,36 @@ optimize = true
 # files = ["assets/themes/*.theme.toml", "assets/fonts/"]
 ```
 
-All keys are kebab-case.
+All keys are kebab-case and unknown keys are rejected (`deny_unknown_fields`), so typos fail loudly instead of being silently ignored.
 
-Build for the current platform:
-
-```bash
-cargo ship build
-```
-
-Build for a specific target:
+## CLI Commands
 
 ```bash
-cargo ship build --target macos
-cargo ship build --target windows
-cargo ship build --target linux --format deb,appimage
-cargo ship build --target web
+cargo ship init                                # Scaffold Ship.toml from Cargo.toml
+cargo ship doctor                              # Check host readiness for all platforms
+cargo ship doctor --platform macos             # Check one platform
+cargo ship dry-run                             # Preview stages and hooks without running
+cargo ship build                               # Run the full pipeline for the host OS
+cargo ship build --platform linux              # Target an explicit platform
+cargo ship build -d path/to/crate -c Ship.toml # Explicit project dir / config path
 ```
 
-## The Full Pipeline
-
-`cargo ship build` runs every step. Individual steps can also be run on their own.
-
-### macOS
-
-| Step | Command | What it does |
-|------|---------|-------------|
-| **Compile** | `cargo ship compile --target macos` | `cargo build --release` for both `aarch64-apple-darwin` and `x86_64-apple-darwin` |
-| **Universal** | `cargo ship universal` | `lipo -create` to merge both architectures into one binary |
-| **Icons** | (automatic) | Generate `.icns` from source PNG if needed |
-| **Bundle** | `cargo ship bundle --target macos` | Create `MyApp.app` via cargo-packager (Info.plist, icon, binary, assets) |
-| **Sign** | `cargo ship sign --target macos` | `codesign` with hardened runtime and entitlements |
-| **Notarize** | `cargo ship notarize` | Submit to Apple via `notarytool`, wait, staple ticket |
-| **Package** | `cargo ship package --target macos` | Create `.dmg` via cargo-packager |
-
-### Windows
-
-| Step | Command | What it does |
-|------|---------|-------------|
-| **Compile** | `cargo ship compile --target windows` | `cargo build --release --target x86_64-pc-windows-msvc` |
-| **Icons** | (automatic) | Generate `.ico` from source PNG if needed |
-| **Bundle + Install** | `cargo ship bundle --target windows` | Generate NSIS `.exe` or WiX `.msi` via cargo-packager |
-| **Sign** | `cargo ship sign --target windows` | `signtool` with SHA-256 and RFC 3161 timestamp |
-
-### Linux
-
-| Step | Command | What it does |
-|------|---------|-------------|
-| **Compile** | `cargo ship compile --target linux` | `cargo build --release` |
-| **Icons** | (automatic) | Generate hicolor PNGs from source PNG |
-| **Package** | `cargo ship package --target linux` | Build .deb, AppImage via cargo-packager |
-
-### Web (WASM)
-
-| Step | Command | What it does |
-|------|---------|-------------|
-| **Compile** | `cargo ship compile --target web` | `trunk build --release` or manual wasm-bindgen pipeline |
-| **Optimize** | (automatic) | `wasm-opt -Oz`, asset hashing, gzip pre-compression |
-| **PWA** | (automatic if configured) | Generate `manifest.json` and service worker |
-
-## Pipeline Hooks
-
-`cargo build` ends at the binary. Real apps need post-build processing. `cargo-ship` provides hooks at every pipeline stage:
+## The Pipeline
 
 ```
 compile ──▶ [post-compile] ──▶ icons ──▶ [pre-bundle] ──▶ bundle ──▶ [post-bundle] ──▶ sign ──▶ [post-sign] ──▶ package ──▶ [post-package]
 ```
 
-Hooks receive context via environment variables (`SHIP_BINARY_PATH`, `SHIP_BUNDLE_PATH`, `SHIP_PLATFORM`, etc.) and abort the pipeline on non-zero exit. Platform-specific overrides are supported:
+1. **Compile:** Runs `cargo build --release --target <triple>` (and merges `aarch64-apple-darwin` + `x86_64-apple-darwin` via `lipo` when `universal-binary = true` on macOS). Output streams live through `PipelineEvent::Output`.
+2. **Icons:** Generates platform icons from `[icons].source` (cached by SHA-256 in `<target-dir>/ship-icons/`), uses pre-built `.icns`/`.ico` passthroughs if provided, or emits a warning and bundles without an icon when unset.
+   - **macOS:** `.icns` via `iconutil` (16–1024px + `@2x` variants), falling back to PNGs if `iconutil` is absent.
+   - **Windows:** multi-resolution `.ico` (16, 32, 48, 256px).
+   - **Linux:** hicolor PNGs (16, 32, 48, 64, 128, 256, 512px).
+3. **Bundle / Sign / Package:** Maps `ShipConfig` to `cargo_packager::Config` and invokes `cargo_packager::package`, writing artifacts under `<target-dir>/ship/`.
+
+## Pipeline Hooks
+
+Hooks run via `sh -c` (Unix) or `cmd /C` (Windows), stream stdout/stderr live, enforce `[hooks].timeout` (default 300s), and abort the pipeline on non-zero exit. Each hook receives progressive environment variables (`SHIP_PACKAGE_NAME`, `SHIP_BINARY_NAME`, `SHIP_VERSION`, `SHIP_PLATFORM`, `SHIP_PROFILE`, `SHIP_TARGET_TRIPLE`, `SHIP_BINARY_PATH`, `SHIP_BUNDLE_PATH`, `SHIP_PACKAGE_PATH`). Platform tables override the cross-platform hooks for that stage:
 
 ```toml
 [hooks]
@@ -225,98 +207,96 @@ post-bundle = ["scripts/macos-fixup.sh"]
 post-bundle = ["scripts\\windows-fixup.ps1"]
 ```
 
-## Icon Generation
+## Library API
 
-Provide one high-resolution PNG (1024x1024 recommended) and `cargo-ship` generates everything each platform needs:
+GUI tools and build orchestrators can embed `cargo_ship` directly without writing a `Ship.toml`:
 
-- **macOS**: `.icns` with 16, 32, 64, 128, 256, 512, 1024px variants (plus @2x)
-- **Windows**: `.ico` with 16, 32, 48, 256px variants
-- **Linux**: PNGs at 16, 32, 48, 64, 128, 256, 512px installed in `hicolor` icon theme paths
-- **Web**: 192px and 512px PNGs for PWA manifest, plus favicon
+```rust,no_run
+use cargo_ship::config::{Platform, ShipConfig};
+use cargo_ship::pipeline::{CancelToken, PipelineEvent, ShipPipeline, preflight};
 
-Generated icons are cached based on source PNG hash. Provide pre-built `.icns` or `.ico` files to skip generation.
+let config: ShipConfig = toml::from_str(
+    r#"
+    [package]
+    name = "Order History"
+    binary-name = "order-history"
+    version = "0.1.0"
+    identifier = "com.example.order-history"
+    "#,
+)?;
 
-## Asset Bundling
+let host = Platform::host();
+let report = preflight(host, Some(&config));
+if !report.buildable {
+    eprintln!("Cannot build: {}", report.summary_reason().unwrap_or_default());
+    return Ok(());
+}
 
-```toml
-[assets]
-files = [
-    "assets/themes/*.theme.toml",   # Theme files
-    "assets/fonts/Inter-*.ttf",     # Bundled fonts
-    "assets/icons/app-icons.svg",   # Icon assets
-]
+let cancel = CancelToken::new();
+let outputs = ShipPipeline::new(config)
+    .project_dir("/path/to/order-history")
+    .cancel_token(cancel)
+    .on_progress(|event: PipelineEvent| println!("{event}"))
+    .run(host)?;
+
+for artifact in outputs {
+    println!("{} ({}, {} bytes)", artifact.path.display(), artifact.format, artifact.size_bytes);
+}
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Assets are placed in platform-appropriate locations:
-- **macOS**: `MyApp.app/Contents/Resources/`
-- **Windows**: alongside the executable
-- **Linux**: `/usr/share/my-app/`
-- **Web**: hashed filenames in `dist/`
+## CI Credentials
 
-## CI Integration
+Signing and notarization credentials should be supplied via environment variables rather than committed to `Ship.toml` (env vars override config values, and `validate_config` warns if signing fields are set in `Ship.toml`):
 
-`cargo-ship` runs in CI without interactive prompts. Signing credentials come from environment variables:
+- `SHIP_MACOS_SIGNING_IDENTITY`
+- `SHIP_APPLE_ID`
+- `SHIP_APPLE_TEAM_ID`
+- `SHIP_APPLE_PASSWORD`
 
 ```yaml
-# GitHub Actions example
 jobs:
   package-macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - run: cargo install cargo-ship-cli
-      - run: cargo ship build --target macos
+      - run: cargo ship build --platform macos
     env:
       SHIP_MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
       SHIP_APPLE_ID: ${{ secrets.APPLE_ID }}
       SHIP_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       SHIP_APPLE_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
 
-  package-windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: cargo install cargo-ship-cli
-      - run: cargo ship build --target windows
-    env:
-      SHIP_WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERT_BASE64 }}
-      SHIP_WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-
   package-linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: cargo install cargo-ship-cli
-      - run: cargo ship build --target linux
-```
-
-Generate these workflow files automatically:
-
-```bash
-cargo ship ci github   # Creates .github/workflows/release.yml
+      - run: cargo ship build --platform linux
 ```
 
 ## Works With Everything
 
-`cargo-ship` works with any Rust binary crate. If you're building with egui, iced, Slint, Lumina, or a CLI tool, it works the same way. The core pipeline is framework-agnostic.
+`cargo-ship` works with any Rust binary crate — egui, iced, Slint, Lumina, or a plain CLI tool. The pipeline has no UI framework lock-in.
 
 ## Architecture
 
 ```
 cargo-ship
     │
-    ├── config/         Ship.toml parsing → cargo-packager Config mapping
-    ├── compile/        cargo build orchestration, universal binary (lipo)
-    ├── icon/           PNG → .icns / .ico / hicolor (image crate)
-    ├── bundle/         Delegates to cargo-packager for .app, NSIS, MSI, .deb, AppImage
-    ├── sign/           macOS codesign + notarytool, Windows signtool
-    ├── hooks/          Pipeline hook executor (post-compile, pre-bundle, etc.)
-    ├── web/            WASM pipeline: trunk / wasm-bindgen / wasm-opt / PWA
-    ├── ci/             CI workflow template generation
-    └── pipeline/       Full build orchestration + library API
+    ├── src/config.rs      Ship.toml types, strict parsing, hook env & validation
+    ├── src/process.rs     Streaming subprocess runner + CancelToken
+    ├── src/preflight.rs   Host OS / rustup target / tool capability checks
+    ├── src/compile.rs     cargo build orchestration, macOS universal binary (lipo)
+    ├── src/icons.rs       Optional PNG → .icns / .ico / hicolor generation + SHA-256 cache
+    ├── src/bundler.rs     ShipConfig → cargo-packager::Config mapping + packaging
+    ├── src/hooks.rs       Stage-transition hook executor
+    ├── src/init.rs        Ship.toml scaffolding from Cargo.toml
+    ├── src/pipeline.rs    ShipPipeline orchestrator, events, dry_run, outputs
+    ├── src/main.rs        CLI (`cargo ship build | dry-run | init | doctor`)
+    └── src/mcp/           Optional MCP server (`--features mcp`)
 ```
-
-The key insight: cargo-packager handles the hardest platform-specific bundling logic (NSIS script generation, .deb archive construction, .app directory layout, DMG creation). We don't reimplement any of that. We orchestrate the full pipeline around it and fill the gaps it doesn't cover.
 
 ## Contributing
 

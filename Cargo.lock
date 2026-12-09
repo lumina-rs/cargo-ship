@@ -395,7 +395,6 @@ dependencies = [
 name = "cargo-ship-cli"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "ar",
  "assert_cmd",
  "cargo-packager",
@@ -405,7 +404,6 @@ dependencies = [
  "hex",
  "image",
  "log",
- "minijinja",
  "predicates",
  "proptest",
  "rmcp",
@@ -417,7 +415,6 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "toml 0.8.23",
- "toml_edit",
  "tracing",
  "tracing-subscriber",
  "which",
@@ -1510,15 +1507,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8ca58f447f06ed17d5fc4043ce1b10dd205e060fb3ce5b979b8ed8e59ff3f79"
 
 [[package]]
-name = "minijinja"
-version = "2.17.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ea5ea1e90055f200af6b8e52a4a34e05e77e7fee953a9fb40c631efdc43cab1"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "minisign"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1764,9 +1752,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "plain"

@@ -8,6 +8,18 @@ repository = "https://github.com/lumina-rs/cargo-ship"
 keywords = ["packaging", "distribution", "bundling", "installer", "shipping"]
 categories = ["development-tools", "command-line-utilities"]
 rust-version = "1.88"
+# Keep internal config, CI, agent instructions, and local docs out of the
+# published crates.io tarball.
+exclude = [
+    ".cargo/",
+    ".github/",
+    "CLAUDE.md",
+    "deny.toml",
+    "docs/",
+]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [[bin]]
 name = "cargo-ship"
@@ -31,22 +43,15 @@ toml = "0.8"
 # Icon generation (PNG resizing, ICO writing)
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 
-# Template rendering (PWA manifests, CI workflows)
-minijinja = "2"
-
 # Logging
 env_logger = "0.11"
 log = "0.4"
 
-# Process execution (lipo, trunk, wasm-opt, cargo)
+# Process execution (lipo, iconutil, cargo)
 which = "7"
 
 # Error handling
 thiserror = "2"
-anyhow = "1"
-
-# TOML writing for generated Ship.toml
-toml_edit = "0.22"
 
 # Checksums for icon caching
 sha2 = "0.10"

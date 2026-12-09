@@ -6,10 +6,10 @@
 //!
 //! - **Pipeline orchestration**: compile → icons → bundle → sign → package
 //! - **Pipeline hooks**: user-defined scripts at each stage transition (post-compile, pre-bundle, post-bundle, post-sign, post-package) — the "post-build.rs" that cargo doesn't have
+//! - **Streaming output & cancellation**: live stdout/stderr delivery through [`pipeline::PipelineEvent::Output`] and cooperative [`pipeline::CancelToken`]
+//! - **Host preflight**: [`preflight::preflight`] and `cargo ship doctor` check OS, rustup targets, and platform tools up front
 //! - **Universal binaries**: macOS `lipo` for arm64 + x86_64
-//! - **Icon generation**: one PNG → .icns, .ico, hicolor PNGs, PWA icons
-//! - **WASM/PWA**: web distribution via Trunk or manual wasm-bindgen pipeline
-//! - **CI templates**: generated GitHub Actions / GitLab CI workflows
+//! - **Icon generation**: optional single PNG → .icns, .ico, hicolor PNGs (cached by SHA-256)
 //! - **Unified config**: `Ship.toml` mapping down to cargo-packager's Config
 //!
 //! Both a CLI tool and a library — works as `cargo ship` on the command line,
