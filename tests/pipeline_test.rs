@@ -273,3 +273,155 @@ formats = ["app"]
         "expected streamed cargo output lines"
     );
 }
+
+// -- Web/WASM + PWA pipeline integration tests --
+
+#[test]
+fn dry_run_web_describes_trunk_and_manual_modes() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+
+    // Manual mode (no index.html) with service worker enabled.
+    let manual_cfg: ShipConfig = toml::from_str(
+        r##"
+[package]
+name = "Order History"
+binary-name = "order-history"
+version = "0.2.0"
+
+[web]
+service-worker = true
+display-mode = "standalone"
+theme-color = "#0f172a"
+"##,
+    )
+    .expect("parse web config");
+
+    let steps = ShipPipeline::new(manual_cfg)
+        .project_dir(dir.path())
+        .dry_run(Platform::Web);
+
+    assert_eq!(steps.len(), 5);
+    assert_eq!(steps[0].stage, cargo_ship::pipeline::Stage::Compile);
+    assert!(steps[0].description.contains("wasm-bindgen"));
+    assert!(steps[0].description.contains("wasm-opt"));
+    assert_eq!(steps[1].stage, cargo_ship::pipeline::Stage::Icons);
+    assert!(steps[1].description.contains("192x192"));
+    assert_eq!(steps[2].stage, cargo_ship::pipeline::Stage::Bundle);
+    assert!(steps[2].description.contains("manifest.json"));
+    assert!(steps[2].description.contains("sw.js"));
+    assert_eq!(steps[3].stage, cargo_ship::pipeline::Stage::Sign);
+    assert!(
+        steps[3]
+            .description
+            .to_ascii_lowercase()
+            .contains("skipped")
+    );
+    assert_eq!(steps[4].stage, cargo_ship::pipeline::Stage::Package);
+    assert!(steps[4].description.contains("ship"));
+    assert!(steps[4].description.contains("web"));
+
+    // Trunk mode auto-detected via index.html with data-trunk.
+    std::fs::write(
+        dir.path().join("index.html"),
+        "<!DOCTYPE html><html><head><link data-trunk rel=\"rust\" /></head></html>",
+    )
+    .expect("write index.html");
+
+    let trunk_cfg = minimal_config();
+    let trunk_steps = ShipPipeline::new(trunk_cfg)
+        .project_dir(dir.path())
+        .dry_run(Platform::Web);
+    assert!(trunk_steps[0].description.contains("trunk"));
+    assert!(!trunk_steps[2].description.contains("sw.js"));
+}
+
+#[test]
+fn pipeline_run_web_honors_cancel_token() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let token = cargo_ship::pipeline::CancelToken::new();
+    token.cancel();
+
+    // Even when package.formats names desktop formats, Platform::Web validation succeeds
+    // and cancellation is observed before compilation starts.
+    let err = ShipPipeline::new(full_config())
+        .project_dir(dir.path())
+        .cancel_token(token)
+        .run(Platform::Web)
+        .expect_err("cancelled web pipeline must fail");
+
+    assert!(matches!(err, cargo_ship::error::ShipError::Cancelled));
+}
+
+#[test]
+fn assemble_pwa_writes_manifest_service_worker_and_copies_icons() {
+    let dist = tempfile::tempdir().expect("create dist dir");
+    let icons_src = tempfile::tempdir().expect("create icons src dir");
+
+    // Pre-populate compiled assets in dist_dir.
+    std::fs::write(dist.path().join("index.html"), "<!DOCTYPE html>").expect("write index.html");
+    std::fs::write(
+        dist.path().join("order_history.js"),
+        "export default function() {}",
+    )
+    .expect("write js");
+
+    // Create two real web icons and one missing icon path to verify skipping.
+    let icon_192 = icons_src.path().join("icon-192.png");
+    let icon_512 = icons_src.path().join("icon-512.png");
+    let missing_favicon = icons_src.path().join("favicon-32.png");
+    std::fs::write(&icon_192, [1u8, 2, 3, 4]).expect("write icon-192");
+    std::fs::write(&icon_512, [5u8, 6, 7, 8, 9, 10]).expect("write icon-512");
+
+    let cfg: ShipConfig = toml::from_str(
+        r##"
+[package]
+name = "Order History"
+binary-name = "order-history"
+version = "1.4.0"
+
+[web]
+display-mode = "standalone"
+theme-color = "#112233"
+service-worker = true
+"##,
+    )
+    .expect("parse web config");
+
+    let total_size = cargo_ship::web::assemble_pwa(
+        &cfg,
+        dist.path(),
+        &[icon_192, icon_512, missing_favicon],
+        &None,
+    )
+    .expect("assemble_pwa should succeed");
+
+    assert!(dist.path().join("icon-192.png").is_file());
+    assert!(dist.path().join("icon-512.png").is_file());
+    assert!(!dist.path().join("favicon-32.png").exists());
+
+    let manifest =
+        std::fs::read_to_string(dist.path().join("manifest.json")).expect("read manifest.json");
+    assert!(manifest.contains(r#""name": "Order History""#));
+    assert!(manifest.contains(r#""short_name": "Order History""#));
+    assert!(manifest.contains(r#""start_url": ".""#));
+    assert!(manifest.contains(r#""display": "standalone""#));
+    assert!(manifest.contains(r##""theme_color": "#112233""##));
+    assert!(manifest.contains(r#""icon-192.png""#));
+    assert!(manifest.contains(r#""icon-512.png""#));
+
+    let sw = std::fs::read_to_string(dist.path().join("sw.js")).expect("read sw.js");
+    assert!(sw.contains(r#"const CACHE_NAME = "order-history-v1.4.0";"#));
+    assert!(sw.contains(r#""./index.html""#));
+    assert!(sw.contains(r#""./manifest.json""#));
+    assert!(sw.contains(r#""./order_history.js""#));
+    assert!(sw.contains(r#""./icon-192.png""#));
+    assert!(!sw.contains(r#""./sw.js""#));
+
+    // Returned size must equal the sum of all files now in dist_dir.
+    let expected_size: u64 = std::fs::read_dir(dist.path())
+        .expect("read dist")
+        .map(|e| e.expect("entry").metadata().expect("meta").len())
+        .sum();
+    assert_eq!(total_size, expected_size);
+    assert!(total_size > 0);
+}

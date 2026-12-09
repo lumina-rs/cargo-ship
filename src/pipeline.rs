@@ -41,8 +41,9 @@ pub use crate::preflight::{
 };
 pub use crate::process::CancelToken;
 use crate::process::ProgressCallback;
+use crate::web::{self, WebBuildMode};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
@@ -131,6 +132,10 @@ impl ShipPipeline {
         // Reject a bad format or category now rather than after paying for a
         // full release build.
         bundler::validate_for(&self.config, platform)?;
+
+        if platform == Platform::Web {
+            return self.run_web(&project_dir);
+        }
 
         // --- Stage 1: Compile ---
         self.check_cancelled()?;
@@ -297,11 +302,166 @@ impl ShipPipeline {
         Ok(outputs)
     }
 
+    /// Execute the Web/WASM + PWA pipeline (`Platform::Web`).
+    fn run_web(&self, project_dir: &Path) -> Result<Vec<PackageOutput>, crate::error::ShipError> {
+        let platform = Platform::Web;
+        let cancel = self.cancel_token.as_ref();
+
+        // --- Stage 1: Compile ---
+        self.check_cancelled()?;
+        let mode = web::detect_mode(project_dir, self.config.web.as_ref());
+        let compile_msg = match mode {
+            WebBuildMode::Trunk => "Compiling Web/WASM bundle with trunk",
+            WebBuildMode::Manual => "Compiling Web/WASM bundle with cargo + wasm-bindgen",
+        };
+        self.emit(PipelineEvent::StageStarted {
+            stage: Stage::Compile,
+            message: compile_msg.into(),
+        });
+
+        let web_compile = web::compile_web(&self.config, project_dir, &self.progress, cancel)?;
+
+        self.emit(PipelineEvent::StageCompleted {
+            stage: Stage::Compile,
+        });
+
+        // Post-compile hooks
+        self.check_cancelled()?;
+        let mut hook_env = HookEnv::new(&self.config, platform, "release")
+            .with_binary_path(&web_compile.dist_dir)
+            .with_target_triple(web::WASM_TARGET_TRIPLE);
+        hooks::run_hooks_with_cancel(
+            &self.config.hooks,
+            HookStage::PostCompile,
+            platform,
+            &hook_env,
+            project_dir,
+            &self.progress,
+            cancel,
+        )?;
+
+        // --- Stage 2: Icons ---
+        self.check_cancelled()?;
+        self.emit(PipelineEvent::StageStarted {
+            stage: Stage::Icons,
+            message: "Generating web/PWA icons".into(),
+        });
+
+        let icon_output = icons::generate_icons_with_cancel(
+            &self.config.icons,
+            platform,
+            project_dir,
+            &self.progress,
+            cancel,
+        )?;
+
+        self.emit(PipelineEvent::StageCompleted {
+            stage: Stage::Icons,
+        });
+
+        // Pre-bundle hooks
+        self.check_cancelled()?;
+        hooks::run_hooks_with_cancel(
+            &self.config.hooks,
+            HookStage::PreBundle,
+            platform,
+            &hook_env,
+            project_dir,
+            &self.progress,
+            cancel,
+        )?;
+
+        // --- Stage 3: Bundle (PWA manifest, icons, optional service worker) ---
+        self.check_cancelled()?;
+        self.emit(PipelineEvent::StageStarted {
+            stage: Stage::Bundle,
+            message: "Assembling PWA bundle".into(),
+        });
+
+        let size_bytes = web::assemble_pwa(
+            &self.config,
+            &web_compile.dist_dir,
+            &icon_output.icon_paths,
+            &self.progress,
+        )?;
+
+        self.emit(PipelineEvent::StageCompleted {
+            stage: Stage::Bundle,
+        });
+
+        // Post-bundle hooks
+        self.check_cancelled()?;
+        hook_env = hook_env.with_bundle_path(&web_compile.dist_dir);
+        hooks::run_hooks_with_cancel(
+            &self.config.hooks,
+            HookStage::PostBundle,
+            platform,
+            &hook_env,
+            project_dir,
+            &self.progress,
+            cancel,
+        )?;
+
+        // --- Stage 4: Sign (not applicable for Web) ---
+        self.check_cancelled()?;
+        self.emit(PipelineEvent::StageStarted {
+            stage: Stage::Sign,
+            message: "Code signing not applicable for Web".into(),
+        });
+        self.emit(PipelineEvent::StageCompleted { stage: Stage::Sign });
+
+        hooks::run_hooks_with_cancel(
+            &self.config.hooks,
+            HookStage::PostSign,
+            platform,
+            &hook_env,
+            project_dir,
+            &self.progress,
+            cancel,
+        )?;
+
+        // --- Stage 5: Package ---
+        self.check_cancelled()?;
+        self.emit(PipelineEvent::StageStarted {
+            stage: Stage::Package,
+            message: "Finalizing Web/PWA bundle".into(),
+        });
+
+        let dist_dir = web_compile.dist_dir;
+        let outputs = vec![PackageOutput {
+            path: dist_dir.clone(),
+            format: "web".into(),
+            platform,
+            size_bytes,
+        }];
+        hook_env = hook_env.with_package_path(&dist_dir);
+
+        self.emit(PipelineEvent::StageCompleted {
+            stage: Stage::Package,
+        });
+
+        hooks::run_hooks_with_cancel(
+            &self.config.hooks,
+            HookStage::PostPackage,
+            platform,
+            &hook_env,
+            project_dir,
+            &self.progress,
+            cancel,
+        )?;
+
+        Ok(outputs)
+    }
+
     /// Dry-run: return the steps that *would* execute without running anything.
     ///
     /// Useful for previewing the pipeline, debugging config, and testing.
     /// Build tools can use this to show a preview before the user commits.
     pub fn dry_run(&self, platform: Platform) -> Vec<PipelineStep> {
+        if platform == Platform::Web {
+            return self.dry_run_web();
+        }
+
         let mut steps = Vec::new();
 
         steps.push(PipelineStep {
@@ -351,6 +511,79 @@ impl ShipPipeline {
         });
 
         steps
+    }
+
+    fn dry_run_web(&self) -> Vec<PipelineStep> {
+        let platform = Platform::Web;
+        let project_dir = self
+            .project_dir
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        let web_cfg = self.config.web.as_ref();
+        let mode = web::detect_mode(&project_dir, web_cfg);
+        let optimize = web_cfg.is_none_or(|w| w.optimize);
+        let service_worker = web_cfg.is_some_and(|w| w.service_worker);
+        let out_dir = web::output_dir(&project_dir);
+
+        let compile_desc = match mode {
+            WebBuildMode::Trunk => "Compile WASM bundle with trunk build --release".into(),
+            WebBuildMode::Manual if optimize => {
+                "Compile WASM with cargo build + wasm-bindgen + wasm-opt".into()
+            }
+            WebBuildMode::Manual => "Compile WASM with cargo build + wasm-bindgen".into(),
+        };
+
+        let bundle_desc = if service_worker {
+            "Assemble PWA bundle (manifest.json, service worker sw.js, icons)".into()
+        } else {
+            "Assemble PWA bundle (manifest.json, icons)".into()
+        };
+
+        vec![
+            PipelineStep {
+                stage: Stage::Compile,
+                description: compile_desc,
+                hooks_after: self
+                    .config
+                    .hooks
+                    .resolve(HookStage::PostCompile, platform)
+                    .to_vec(),
+            },
+            PipelineStep {
+                stage: Stage::Icons,
+                description: "Generate web/PWA icons (192x192, 512x512, 32x32 favicon)".into(),
+                hooks_after: Vec::new(),
+            },
+            PipelineStep {
+                stage: Stage::Bundle,
+                description: bundle_desc,
+                hooks_after: self
+                    .config
+                    .hooks
+                    .resolve(HookStage::PostBundle, platform)
+                    .to_vec(),
+            },
+            PipelineStep {
+                stage: Stage::Sign,
+                description: "Code signing skipped (not applicable for Web)".into(),
+                hooks_after: self
+                    .config
+                    .hooks
+                    .resolve(HookStage::PostSign, platform)
+                    .to_vec(),
+            },
+            PipelineStep {
+                stage: Stage::Package,
+                description: format!("Emit Web/PWA bundle at {}", out_dir.display()),
+                hooks_after: self
+                    .config
+                    .hooks
+                    .resolve(HookStage::PostPackage, platform)
+                    .to_vec(),
+            },
+        ]
     }
 
     /// Emit a progress event if a callback is registered.

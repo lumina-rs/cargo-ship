@@ -127,6 +127,9 @@ fn category_for(
 /// reject at the bundling stage — after a full release build has been paid
 /// for. Called at the top of the pipeline so a typo fails in milliseconds.
 pub fn validate_for(config: &ShipConfig, platform: Platform) -> Result<(), ShipError> {
+    if platform == Platform::Web {
+        return Ok(());
+    }
     for format in config.formats_for(platform)? {
         parse_format(&format)?;
     }
