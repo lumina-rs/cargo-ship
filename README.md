@@ -20,7 +20,7 @@ cargo ship build
 ┌───────────────────────────────────────────────────────────┐
 │  macOS:    MyApp.app, MyApp.dmg (universal via lipo)      │
 │  Linux:    myapp.deb, MyApp.AppImage, pacman              │
-│  Windows:  NSIS / WiX MSI (via cargo-packager)            │
+│  Windows:  MyApp.exe (portable), NSIS / WiX MSI           │
 │  Web:      target/ship/web/ (Trunk / wasm-bindgen + PWA)  │
 └───────────────────────────────────────────────────────────┘
 ```
@@ -45,7 +45,8 @@ The bundling engine is [cargo-packager](https://github.com/crabnebula-dev/cargo-
 | `Ship.toml` unified config (strict kebab-case keys) | No | Yes |
 | Programmatic library API for build tools | Bundler only | Yes |
 | WASM / PWA target | No | Yes (Trunk or wasm-bindgen + PWA) |
-| `.rpm`, Flatpak, portable `.exe` | No | Planned |
+| Portable Windows `.exe` (icon, manifest, version info) | No | Yes (`editpe` + `signtool`) |
+| `.rpm`, Flatpak | No | Planned |
 | CI workflow template generation | No | Planned |
 
 If `cargo-packager` alone covers your needs, use it directly — it's excellent. `cargo-ship` wraps it to provide the full pipeline from source to distributable artifact.
@@ -54,7 +55,7 @@ If `cargo-packager` alone covers your needs, use it directly — it's excellent.
 
 - **Linux (`.deb`, pacman):** verified end-to-end (pure-Rust `.deb` packaging, hicolor icons, `.desktop` entry with `StartupNotify=true`). AppImage mapping is wired through `cargo-packager`.
 - **macOS (`.app`, `.dmg`, universal binary):** `.app` bundling (including spaced display names via `binary-name` and optional icons) verified end-to-end; `.dmg`, `lipo`, codesigning, and Apple ID notarization credentials are wired through `cargo-packager`.
-- **Windows (NSIS, WiX MSI):** config mapping wired through `cargo-packager` (not yet verified end-to-end on a Windows runner; portable `.exe` and standalone `signtool` are planned).
+- **Windows (portable `.exe`, NSIS, WiX MSI):** portable `.exe` verified end-to-end on Windows (stages `<Product>.exe` under `target/ship/`, embeds multi-res `.ico`, PerMonitorV2 DPI-aware + UTF-8 manifest, and `VS_VERSION_INFO` in pure Rust via `editpe`, and supports `signtool.exe` / `.pfx` / custom `sign-command`). NSIS (`[windows.nsis]`) and WiX (`[windows.wix]`) config mapping and automatic `.ico` installer icon wiring are wired through `cargo-packager`.
 - **Web (WASM / PWA):** implemented (`src/web.rs`) — auto-detects Trunk (`data-trunk` in `index.html`) or runs `cargo build --target wasm32-unknown-unknown` + `wasm-bindgen` + optional `wasm-opt -Oz`, copies web icons, writes `manifest.json`, and optionally emits a cache-first `sw.js`.
 
 ## Quick Start
@@ -111,10 +112,31 @@ category = "public.app-category.developer-tools"
 # team-id = "TEAMID"
 
 [windows]
-# installer = "nsis"  # or "wix"
-# certificate-path = "cert.pfx"
-# certificate-thumbprint = "..."
+# Overrides package.formats for Windows builds ("exe" = portable, "nsis", "wix")
+formats = ["exe", "nsis"]
+# certificate-path = "cert.pfx"       # prefer SHIP_WINDOWS_CERTIFICATE_PATH + SHIP_WINDOWS_CERTIFICATE_PASSWORD
+# certificate-thumbprint = "..."      # prefer SHIP_WINDOWS_CERTIFICATE_THUMBPRINT
 # timestamp-url = "http://timestamp.digicert.com"
+# tsp = true                          # RFC 3161 timestamping (/tr + /td)
+# digest-algorithm = "sha256"
+# allow-downgrades = true
+# sign-command = "osslsigncode sign %1"
+
+# [windows.exe]
+# embed-icon = true
+# embed-manifest = true
+# embed-version-info = true
+# manifest = "assets/app.manifest"
+
+# [windows.nsis]
+# compression = "lzma"                # zlib, bzip2, lzma, off
+# install-mode = "current-user"       # current-user, per-machine, both
+# languages = ["English"]
+# display-language-selector = false
+
+# [windows.wix]
+# languages = ["en-US"]
+# fips-compliant = false
 
 [linux]
 # Overrides package.formats for Linux builds
@@ -290,6 +312,7 @@ cargo-ship
     ├── src/compile.rs     cargo build orchestration, macOS universal binary (lipo)
     ├── src/icons.rs       Optional PNG → .icns / .ico / hicolor generation + SHA-256 cache
     ├── src/bundler.rs     ShipConfig → cargo-packager::Config mapping + packaging
+    ├── src/windows.rs     Portable Windows .exe, PE resource embedding (editpe) & signtool
     ├── src/web.rs         WASM/PWA pipeline (Trunk or wasm-bindgen, wasm-opt, manifest.json, sw.js)
     ├── src/hooks.rs       Stage-transition hook executor
     ├── src/init.rs        Ship.toml scaffolding from Cargo.toml

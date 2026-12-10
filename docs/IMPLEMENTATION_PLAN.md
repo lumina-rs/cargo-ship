@@ -138,15 +138,15 @@ This phase is primarily **integration code** — constructing `cargo_packager::C
 - [ ] **DMG customization**: Wire `DmgConfig` (background image, icon positions) from Ship.toml
 
 ### Phase 4.2: Windows Distribution
-**Status**: Partial (config mapping done, untested on Windows)
+**Status**: Complete — portable `.exe` verified end-to-end on Windows; NSIS/WiX config and signing mapped
 
-- [x] **Config mapping**: Map `ShipConfig.windows` to `cargo_packager::WindowsConfig` (digest_algorithm, certificate_thumbprint, timestamp_url)
-- [x] **Package formats**: `PackageFormat::Nsis` and `PackageFormat::Wix` supported via format strings
-- [ ] **Portable .exe**: Support distributing the application binary directly as a standalone executable — no installer, no registry, just run it. Embed icon and manifest into the binary via cargo-packager or `winres`. Support via `formats = ["exe"]` in Ship.toml
-- [ ] **Signing config**: Full certificate path handling, signtool integration
-- [ ] **NSIS/WiX config**: Map installer-specific options (compression, install mode, languages)
-- [ ] **Icon wiring**: Pass generated `.ico` path
-- [ ] **Tests**: Verify Config construction on Windows (both portable and installer paths)
+- [x] **Config mapping**: Map `ShipConfig.windows` (`formats`, `allow-downgrades`, `tsp`, `digest-algorithm`, `certificate-thumbprint`, `timestamp-url`, `sign-command` with `SHIP_WINDOWS_*` env overrides) to `cargo_packager::WindowsConfig`
+- [x] **Package formats**: `"exe"` (portable), `"nsis"`, and `"wix"` / `"msi"` supported via `[windows].formats` or `package.formats` (plus legacy `[windows].installer` fallback)
+- [x] **Portable .exe**: Standalone executable staged into `<target-dir>/ship/<Product>.exe` with pure-Rust PE embedding via `editpe` (multi-res `.ico`, default PerMonitorV2 DPI-aware + UTF-8 + `asInvoker` manifest or custom `[windows.exe].manifest`, and `VS_VERSION_INFO`), zero external installer tools required
+- [x] **Signing config**: `signtool.exe` auto-discovery (PATH + Windows 10/11 SDK), `.pfx` `certificate-path` + `SHIP_WINDOWS_CERTIFICATE_PASSWORD`, store thumbprint, RFC 3161 TSP (`/tr`/`/td`), and custom `sign-command`
+- [x] **NSIS/WiX config**: Map `[windows.nsis]` (`compression`, `install-mode`, `languages`, `display-language-selector`, images, template, `preinstall-section`, `appdata-paths`) and `[windows.wix]` (`languages`, `template`, `banner-path`, `dialog-image-path`, `fips-compliant`)
+- [x] **Icon wiring**: Pass generated `.ico` to both portable `.exe` PE resources and `cargo-packager` (`config.icons` + automatic `nsis.installer_icon` fallback)
+- [x] **Tests**: Unit tests for config mapping, preflight, `signtool` args, and `tests/windows_package_test.rs` end-to-end portable `.exe` build, PE resource verification, and live execution on Windows
 
 ### Phase 4.3: Linux Packages
 **Status**: Complete — verified end-to-end on Linux

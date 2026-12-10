@@ -46,6 +46,9 @@ toml = "0.8"
 # Icon generation (PNG resizing, ICO writing)
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 
+# Windows PE resource embedding (portable .exe icon, manifest, version info)
+editpe = { version = "0.2", default-features = false, features = ["std"] }
+
 # Logging
 env_logger = "0.11"
 log = "0.4"

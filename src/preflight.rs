@@ -125,7 +125,13 @@ impl HostProbe<'static> {
         Self {
             host: Platform::host(),
             installed_targets: query_rustup_targets(),
-            has_tool: Box::new(|name| which::which(name).is_ok()),
+            has_tool: Box::new(|name| {
+                if name == "signtool" {
+                    crate::windows::find_signtool().is_some()
+                } else {
+                    which::which(name).is_ok()
+                }
+            }),
         }
     }
 }
@@ -293,27 +299,26 @@ fn evaluate(
             }
         }
         Platform::Windows => {
-            let wants_nsis =
-                formats.is_empty() || formats.iter().any(|f| f.eq_ignore_ascii_case("nsis"));
-            if wants_nsis {
+            // Portable `.exe` needs only `cargo` + the MSVC target. NSIS and WiX
+            // installers are auto-downloaded and cached by `cargo-packager` on
+            // Windows hosts, so neither `makensis` nor `candle` is required on PATH.
+            let has_custom_sign = config
+                .and_then(|c| c.windows.as_ref())
+                .and_then(|w| w.sign_command.as_ref())
+                .is_some()
+                || std::env::var_os("SHIP_WINDOWS_SIGN_COMMAND").is_some();
+            let wants_signtool = !has_custom_sign
+                && (config.and_then(|c| c.windows.as_ref()).is_some_and(|w| {
+                    w.certificate_path.is_some() || w.certificate_thumbprint.is_some()
+                }) || std::env::var_os("SHIP_WINDOWS_CERTIFICATE_PATH").is_some()
+                    || std::env::var_os("SHIP_WINDOWS_CERTIFICATE_THUMBPRINT").is_some());
+            if wants_signtool {
                 reqs.push(tool_req(
                     probe,
-                    "makensis",
+                    "signtool",
                     true,
-                    "Builds Windows NSIS installers",
-                    "Install NSIS (https://nsis.sourceforge.io)",
-                ));
-            }
-            let wants_wix = formats
-                .iter()
-                .any(|f| f.eq_ignore_ascii_case("wix") || f.eq_ignore_ascii_case("msi"));
-            if wants_wix {
-                reqs.push(tool_req(
-                    probe,
-                    "candle",
-                    true,
-                    "Compiles WiX MSI installer sources",
-                    "Install WiX Toolset",
+                    "Signs Windows executables and installers",
+                    "Install the Windows 10/11 SDK or set [windows].sign-command",
                 ));
             }
         }
@@ -505,5 +510,63 @@ formats = ["app", "dmg"]
         let r2 = evaluate(Platform::Web, None, &no_trunk);
         assert!(!r2.buildable);
         assert!(r2.summary_reason().unwrap().contains("trunk"));
+    }
+
+    #[test]
+    fn windows_portable_exe_and_nsis_need_only_cargo_and_target() {
+        let probe = fake_probe(Platform::Windows, &["x86_64-pc-windows-msvc"], &["cargo"]);
+        for toml_str in [
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nformats = [\"exe\"]\n",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nformats = [\"nsis\", \"wix\"]\n",
+        ] {
+            let cfg: ShipConfig = toml::from_str(toml_str).unwrap();
+            let report = evaluate(Platform::Windows, Some(&cfg), &probe);
+            assert!(report.buildable, "{report}");
+            assert!(report.summary_reason().is_none());
+        }
+    }
+
+    #[test]
+    fn windows_signing_requires_signtool_unless_custom_sign_command() {
+        let cfg: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[windows]
+formats = ["exe"]
+certificate-thumbprint = "ABCDEF"
+"#,
+        )
+        .unwrap();
+
+        let no_signtool = fake_probe(Platform::Windows, &["x86_64-pc-windows-msvc"], &["cargo"]);
+        let r1 = evaluate(Platform::Windows, Some(&cfg), &no_signtool);
+        assert!(!r1.buildable);
+        assert!(r1.missing_required().any(|r| r.name == "signtool"));
+
+        let with_signtool = fake_probe(
+            Platform::Windows,
+            &["x86_64-pc-windows-msvc"],
+            &["cargo", "signtool"],
+        );
+        let r2 = evaluate(Platform::Windows, Some(&cfg), &with_signtool);
+        assert!(r2.buildable, "{r2}");
+
+        let custom_cfg: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[windows]
+formats = ["exe"]
+sign-command = "osslsigncode sign %1"
+"#,
+        )
+        .unwrap();
+        let r3 = evaluate(Platform::Windows, Some(&custom_cfg), &no_signtool);
+        assert!(r3.buildable, "{r3}");
     }
 }

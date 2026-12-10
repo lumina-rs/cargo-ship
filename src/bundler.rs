@@ -19,6 +19,9 @@ pub struct BundleOutput {
 }
 
 /// Map a Ship.toml format string to cargo-packager's PackageFormat.
+///
+/// Note: `"exe"` (portable Windows executable) is handled directly by
+/// [`crate::windows::package_portable_exe`] rather than `cargo-packager`.
 fn parse_format(s: &str) -> Result<cargo_packager::PackageFormat, ShipError> {
     match s.to_lowercase().as_str() {
         "app" => Ok(cargo_packager::PackageFormat::App),
@@ -30,6 +33,51 @@ fn parse_format(s: &str) -> Result<cargo_packager::PackageFormat, ShipError> {
         "pacman" => Ok(cargo_packager::PackageFormat::Pacman),
         other => Err(ShipError::Config {
             message: format!("unknown package format: {other}"),
+        }),
+    }
+}
+
+/// Partition Windows requested formats into `(wants_portable_exe, packager_formats)`.
+fn split_windows_formats(requested: &[String]) -> (bool, Vec<String>) {
+    let mut wants_exe = false;
+    let mut packager = Vec::new();
+    for fmt in requested {
+        if fmt.eq_ignore_ascii_case("exe") {
+            wants_exe = true;
+        } else {
+            packager.push(fmt.clone());
+        }
+    }
+    (wants_exe, packager)
+}
+
+fn parse_nsis_compression(s: &str) -> Result<cargo_packager::config::NsisCompression, ShipError> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "zlib" => Ok(cargo_packager::config::NsisCompression::Zlib),
+        "bzip2" => Ok(cargo_packager::config::NsisCompression::Bzip2),
+        "lzma" => Ok(cargo_packager::config::NsisCompression::Lzma),
+        "off" | "none" => Ok(cargo_packager::config::NsisCompression::Off),
+        other => Err(ShipError::Config {
+            message: format!(
+                "unknown [windows.nsis] compression: \"{other}\" (expected one of: zlib, bzip2, lzma, off)"
+            ),
+        }),
+    }
+}
+
+fn parse_nsis_install_mode(
+    s: &str,
+) -> Result<cargo_packager::config::NSISInstallerMode, ShipError> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "current-user" | "currentuser" => {
+            Ok(cargo_packager::config::NSISInstallerMode::CurrentUser)
+        }
+        "per-machine" | "permachine" => Ok(cargo_packager::config::NSISInstallerMode::PerMachine),
+        "both" => Ok(cargo_packager::config::NSISInstallerMode::Both),
+        other => Err(ShipError::Config {
+            message: format!(
+                "unknown [windows.nsis] install-mode: \"{other}\" (expected one of: current-user, per-machine, both)"
+            ),
         }),
     }
 }
@@ -131,7 +179,20 @@ pub fn validate_for(config: &ShipConfig, platform: Platform) -> Result<(), ShipE
         return Ok(());
     }
     for format in config.formats_for(platform)? {
+        if platform == Platform::Windows && format.eq_ignore_ascii_case("exe") {
+            continue;
+        }
         parse_format(&format)?;
+    }
+    if platform == Platform::Windows
+        && let Some(nsis) = config.windows.as_ref().and_then(|w| w.nsis.as_ref())
+    {
+        if let Some(ref comp) = nsis.compression {
+            parse_nsis_compression(comp)?;
+        }
+        if let Some(ref mode) = nsis.install_mode {
+            parse_nsis_install_mode(mode)?;
+        }
     }
     category_for(config, platform)?;
     Ok(())
@@ -154,11 +215,17 @@ pub fn build_packager_config(
     // Determine formats. `formats_for` picks the platform's own list over
     // the package-level one and rejects a list this platform cannot build,
     // so a cross-platform `package.formats` does the right thing per OS.
+    // On Windows, `"exe"` is handled outside cargo-packager, so strip it here.
     let requested = config.formats_for(platform)?;
-    let formats = if requested.is_empty() {
+    let packager_requested = if platform == Platform::Windows {
+        split_windows_formats(&requested).1
+    } else {
+        requested
+    };
+    let formats = if packager_requested.is_empty() {
         None // let cargo-packager use platform defaults
     } else {
-        let fmts: Result<Vec<_>, _> = requested.iter().map(|s| parse_format(s)).collect();
+        let fmts: Result<Vec<_>, _> = packager_requested.iter().map(|s| parse_format(s)).collect();
         Some(fmts?)
     };
 
@@ -229,15 +296,12 @@ pub fn build_packager_config(
         packager_config.pacman = Some(build_pacman_config(&linux));
     }
 
-    // Windows-specific config
-    if platform == Platform::Windows
-        && let Some(ref win) = config.windows
-    {
-        let mut win_cfg = cargo_packager::config::WindowsConfig::default();
-        win_cfg.digest_algorithm = win.digest_algorithm.clone();
-        win_cfg.certificate_thumbprint = win.certificate_thumbprint.clone();
-        win_cfg.timestamp_url = win.timestamp_url.clone();
-        packager_config.windows = Some(win_cfg);
+    // Windows-specific config (signing, NSIS, WiX, and `.ico` installer wiring)
+    if platform == Platform::Windows {
+        let win = config.windows.clone().unwrap_or_default();
+        packager_config.windows = Some(build_windows_config(&win));
+        packager_config.nsis = Some(build_nsis_config(&win, icon_paths, project_dir)?);
+        packager_config.wix = Some(build_wix_config(&win, project_dir));
     }
 
     Ok(packager_config)
@@ -397,6 +461,110 @@ fn build_macos_config(config: &ShipConfig) -> cargo_packager::config::MacOsConfi
     macos
 }
 
+fn env_non_empty(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn resolve_optional_path(project_dir: &Path, path: Option<&PathBuf>) -> Option<PathBuf> {
+    path.map(|p| {
+        if p.is_absolute() {
+            p.clone()
+        } else {
+            project_dir.join(p)
+        }
+    })
+}
+
+/// Build the Windows-specific cargo-packager config (with `SHIP_WINDOWS_*` env overrides).
+fn build_windows_config(
+    win: &crate::config::WindowsConfig,
+) -> cargo_packager::config::WindowsConfig {
+    let mut cfg = cargo_packager::config::WindowsConfig::default();
+    cfg.digest_algorithm = win
+        .digest_algorithm
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| Some("sha256".into()));
+    cfg.certificate_thumbprint = env_non_empty("SHIP_WINDOWS_CERTIFICATE_THUMBPRINT")
+        .or_else(|| win.certificate_thumbprint.clone());
+    cfg.timestamp_url =
+        env_non_empty("SHIP_WINDOWS_TIMESTAMP_URL").or_else(|| win.timestamp_url.clone());
+    cfg.tsp = win.tsp;
+    cfg.allow_downgrades = win.allow_downgrades;
+    cfg.sign_command =
+        env_non_empty("SHIP_WINDOWS_SIGN_COMMAND").or_else(|| win.sign_command.clone());
+    cfg
+}
+
+/// Build the NSIS-specific cargo-packager config, wiring the generated `.ico`
+/// as the installer icon when `[windows.nsis].installer-icon` is unset.
+fn build_nsis_config(
+    win: &crate::config::WindowsConfig,
+    icon_paths: &[PathBuf],
+    project_dir: &Path,
+) -> Result<cargo_packager::config::NsisConfig, ShipError> {
+    let mut nsis = cargo_packager::config::NsisConfig::default();
+    let cfg = win.nsis.clone().unwrap_or_default();
+
+    if let Some(ref comp) = cfg.compression {
+        nsis.compression = Some(parse_nsis_compression(comp)?);
+    }
+    if let Some(ref mode) = cfg.install_mode {
+        nsis.install_mode = parse_nsis_install_mode(mode)?;
+    }
+    if !cfg.languages.is_empty() {
+        nsis.languages = Some(cfg.languages.clone());
+    }
+    nsis.display_language_selector = cfg.display_language_selector;
+    nsis.template = resolve_optional_path(project_dir, cfg.template.as_ref());
+    nsis.preinstall_section = cfg.preinstall_section.clone();
+    nsis.header_image = resolve_optional_path(project_dir, cfg.header_image.as_ref());
+    nsis.sidebar_image = resolve_optional_path(project_dir, cfg.sidebar_image.as_ref());
+    nsis.installer_icon =
+        resolve_optional_path(project_dir, cfg.installer_icon.as_ref()).or_else(|| {
+            icon_paths
+                .iter()
+                .find(|p| {
+                    p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("ico"))
+                })
+                .cloned()
+        });
+    if !cfg.appdata_paths.is_empty() {
+        nsis.appdata_paths = Some(cfg.appdata_paths.clone());
+    }
+
+    Ok(nsis)
+}
+
+/// Build the WiX MSI cargo-packager config.
+fn build_wix_config(
+    win: &crate::config::WindowsConfig,
+    project_dir: &Path,
+) -> cargo_packager::config::WixConfig {
+    let mut wix = cargo_packager::config::WixConfig::default();
+    let cfg = win.wix.clone().unwrap_or_default();
+
+    if !cfg.languages.is_empty() {
+        wix.languages = Some(
+            cfg.languages
+                .iter()
+                .map(|lang| cargo_packager::config::WixLanguage::Identifier(lang.clone()))
+                .collect(),
+        );
+    }
+    wix.template = resolve_optional_path(project_dir, cfg.template.as_ref());
+    wix.banner_path = resolve_optional_path(project_dir, cfg.banner_path.as_ref());
+    wix.dialog_image_path = resolve_optional_path(project_dir, cfg.dialog_image_path.as_ref());
+    wix.fips_compliant = cfg.fips_compliant;
+
+    wix
+}
+
 /// cargo-ship's default `.desktop` entry template.
 ///
 /// cargo-packager's own default omits `StartupNotify`, and without that key a
@@ -468,7 +636,7 @@ fn apply_default_desktop_template(
     Ok(())
 }
 
-/// Run the bundling stage via cargo-packager.
+/// Run the bundling stage (portable Windows `.exe` and/or `cargo-packager`).
 pub fn bundle(
     config: &ShipConfig,
     platform: Platform,
@@ -478,43 +646,67 @@ pub fn bundle(
     project_dir: &Path,
     progress: &Option<ProgressCallback>,
 ) -> Result<BundleOutput, ShipError> {
-    emit(progress, "Building packager configuration");
-
-    let mut packager_config = build_packager_config(
-        config,
-        platform,
-        binary_path,
-        icon_paths,
-        target_triple,
-        project_dir,
-    )?;
-
-    // Ensure output directory exists
-    std::fs::create_dir_all(&packager_config.out_dir).map_err(|e| ShipError::Io {
-        path: Some(packager_config.out_dir.clone()),
-        source: e,
-    })?;
-
-    // The template is written rather than embedded because cargo-packager
-    // takes it as a path, and it needs the output directory to exist first.
-    if needs_default_desktop_template(&packager_config) {
-        let out_dir = packager_config.out_dir.clone();
-        apply_default_desktop_template(&mut packager_config, &out_dir)?;
-    }
-
-    emit(progress, "Invoking cargo-packager");
-
-    let outputs = cargo_packager::package(&packager_config).map_err(|e| ShipError::Bundle {
-        message: format!("{e}"),
-    })?;
-
     let mut artifacts = Vec::new();
     let mut formats = Vec::new();
 
-    for output in &outputs {
-        for path in &output.paths {
-            artifacts.push(path.clone());
-            formats.push(format!("{:?}", output.format));
+    // Handle portable Windows `.exe` directly without invoking cargo-packager.
+    let run_packager = if platform == Platform::Windows {
+        let requested = config.formats_for(platform)?;
+        let (wants_exe, packager_formats) = split_windows_formats(&requested);
+        if wants_exe {
+            let exe_path = crate::windows::package_portable_exe(
+                config,
+                binary_path,
+                icon_paths,
+                project_dir,
+                progress,
+            )?;
+            artifacts.push(exe_path);
+            formats.push("exe".to_string());
+        }
+        // Invoke cargo-packager if installer formats were explicitly requested,
+        // or if no formats were specified at all (platform default).
+        requested.is_empty() || !packager_formats.is_empty()
+    } else {
+        true
+    };
+
+    if run_packager {
+        emit(progress, "Building packager configuration");
+
+        let mut packager_config = build_packager_config(
+            config,
+            platform,
+            binary_path,
+            icon_paths,
+            target_triple,
+            project_dir,
+        )?;
+
+        // Ensure output directory exists
+        std::fs::create_dir_all(&packager_config.out_dir).map_err(|e| ShipError::Io {
+            path: Some(packager_config.out_dir.clone()),
+            source: e,
+        })?;
+
+        // The template is written rather than embedded because cargo-packager
+        // takes it as a path, and it needs the output directory to exist first.
+        if needs_default_desktop_template(&packager_config) {
+            let out_dir = packager_config.out_dir.clone();
+            apply_default_desktop_template(&mut packager_config, &out_dir)?;
+        }
+
+        emit(progress, "Invoking cargo-packager");
+
+        let outputs = cargo_packager::package(&packager_config).map_err(|e| ShipError::Bundle {
+            message: format!("{e}"),
+        })?;
+
+        for output in &outputs {
+            for path in &output.paths {
+                artifacts.push(path.clone());
+                formats.push(format!("{:?}", output.format));
+            }
         }
     }
 
@@ -721,5 +913,178 @@ identifier = "com.example.order-history"
             Some("order-history")
         );
         assert!(cfg.icons.is_none());
+    }
+
+    #[test]
+    fn build_windows_config_maps_nsis_wix_signing_and_ico() {
+        let ship_config: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "TaskFlow"
+binary-name = "taskflow"
+version = "1.2.0"
+identifier = "com.example.taskflow"
+
+[windows]
+formats = ["exe", "nsis", "wix"]
+certificate-thumbprint = "DEADBEEF"
+timestamp-url = "http://timestamp.digicert.com"
+tsp = true
+digest-algorithm = "sha256"
+allow-downgrades = false
+
+[windows.nsis]
+compression = "lzma"
+install-mode = "per-machine"
+languages = ["English", "German"]
+display-language-selector = true
+appdata-paths = ["$LOCALAPPDATA/$PUBLISHER/$PRODUCTNAME"]
+
+[windows.wix]
+languages = ["en-US", "de-DE"]
+fips-compliant = true
+"#,
+        )
+        .unwrap();
+
+        assert!(validate_for(&ship_config, Platform::Windows).is_ok());
+
+        let ico = PathBuf::from("/tmp/ship-icons/icon.ico");
+        let cfg = build_packager_config(
+            &ship_config,
+            Platform::Windows,
+            Path::new("/tmp/target/x86_64-pc-windows-msvc/release/taskflow.exe"),
+            std::slice::from_ref(&ico),
+            "x86_64-pc-windows-msvc",
+            Path::new("/tmp/project"),
+        )
+        .unwrap();
+
+        // `"exe"` is handled outside cargo-packager, so only Nsis + Wix reach packager.
+        assert_eq!(
+            cfg.formats,
+            Some(vec![
+                cargo_packager::PackageFormat::Nsis,
+                cargo_packager::PackageFormat::Wix,
+            ])
+        );
+
+        let win = cfg.windows.expect("windows config");
+        assert_eq!(win.certificate_thumbprint.as_deref(), Some("DEADBEEF"));
+        assert_eq!(
+            win.timestamp_url.as_deref(),
+            Some("http://timestamp.digicert.com")
+        );
+        assert!(win.tsp);
+        assert!(!win.allow_downgrades);
+        assert_eq!(win.digest_algorithm.as_deref(), Some("sha256"));
+
+        let nsis = cfg.nsis.expect("nsis config");
+        assert_eq!(
+            nsis.compression,
+            Some(cargo_packager::config::NsisCompression::Lzma)
+        );
+        assert_eq!(
+            nsis.install_mode,
+            cargo_packager::config::NSISInstallerMode::PerMachine
+        );
+        assert_eq!(
+            nsis.languages,
+            Some(vec!["English".to_string(), "German".to_string()])
+        );
+        assert!(nsis.display_language_selector);
+        assert_eq!(nsis.installer_icon, Some(ico));
+        assert_eq!(
+            nsis.appdata_paths,
+            Some(vec!["$LOCALAPPDATA/$PUBLISHER/$PRODUCTNAME".to_string()])
+        );
+
+        let wix = cfg.wix.expect("wix config");
+        assert!(wix.fips_compliant);
+        assert_eq!(wix.languages.as_ref().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn validate_for_rejects_bad_windows_nsis_options_and_accepts_exe() {
+        let exe_only: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "TaskFlow"
+version = "0.1.0"
+formats = ["exe"]
+"#,
+        )
+        .unwrap();
+        assert!(validate_for(&exe_only, Platform::Windows).is_ok());
+
+        let bad_comp: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "TaskFlow"
+version = "0.1.0"
+
+[windows]
+formats = ["nsis"]
+
+[windows.nsis]
+compression = "gzip"
+"#,
+        )
+        .unwrap();
+        let err = validate_for(&bad_comp, Platform::Windows).unwrap_err();
+        assert!(err.to_string().contains("compression"));
+
+        let bad_mode: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "TaskFlow"
+version = "0.1.0"
+
+[windows]
+formats = ["nsis"]
+
+[windows.nsis]
+install-mode = "everybody"
+"#,
+        )
+        .unwrap();
+        let err = validate_for(&bad_mode, Platform::Windows).unwrap_err();
+        assert!(err.to_string().contains("install-mode"));
+    }
+
+    #[test]
+    fn formats_for_windows_supports_windows_formats_and_legacy_installer() {
+        let with_installer: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[windows]
+installer = "wix"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            with_installer.formats_for(Platform::Windows).unwrap(),
+            vec!["wix"]
+        );
+
+        let with_formats: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "demo"
+version = "0.1.0"
+formats = ["dmg", "deb"]
+
+[windows]
+formats = ["exe", "nsis"]
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            with_formats.formats_for(Platform::Windows).unwrap(),
+            vec!["exe", "nsis"]
+        );
     }
 }

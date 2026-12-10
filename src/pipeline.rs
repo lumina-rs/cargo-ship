@@ -42,6 +42,7 @@ pub use crate::preflight::{
 pub use crate::process::CancelToken;
 use crate::process::ProgressCallback;
 use crate::web::{self, WebBuildMode};
+use crate::windows;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -239,13 +240,42 @@ impl ShipPipeline {
         )?;
 
         // --- Stage 4: Sign ---
-        // Signing is handled by cargo-packager when signing_identity is set.
-        // We still emit the stage events for consistency and hook support.
+        // macOS and Windows thumbprint/sign-command installer signing are handled
+        // inside cargo-packager. Portable Windows `.exe` outputs — and `.pfx`
+        // certificate-path signing on Windows — are signed here via signtool /
+        // custom sign-command.
         self.check_cancelled()?;
+        let win_signing = (platform == Platform::Windows)
+            .then(|| windows::resolve_signing(self.config.windows.as_ref(), &project_dir));
+        let sign_message = match win_signing.as_ref() {
+            Some(s) if s.is_configured() => "Signing Windows artifacts",
+            _ => "Code signing (handled by cargo-packager if configured)",
+        };
         self.emit(PipelineEvent::StageStarted {
             stage: Stage::Sign,
-            message: "Code signing (handled by cargo-packager if configured)".into(),
+            message: sign_message.into(),
         });
+        if let Some(ref signing) = win_signing
+            && signing.is_configured()
+        {
+            for (path, format) in bundle_output
+                .artifacts
+                .iter()
+                .zip(bundle_output.formats.iter())
+            {
+                let needs_post_sign =
+                    format.eq_ignore_ascii_case("exe") || signing.uses_certificate_path_only();
+                if needs_post_sign {
+                    windows::sign_artifact(
+                        path,
+                        &self.config.package.name,
+                        signing,
+                        &self.progress,
+                        cancel,
+                    )?;
+                }
+            }
+        }
         self.emit(PipelineEvent::StageCompleted { stage: Stage::Sign });
 
         hooks::run_hooks_with_cancel(

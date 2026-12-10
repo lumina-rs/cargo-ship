@@ -149,28 +149,196 @@ pub struct MacosConfig {
 }
 
 /// Windows-specific configuration.
+///
+/// Signing fields and `formats` apply to Windows builds as a whole. The
+/// `[windows.exe]`, `[windows.nsis]`, and `[windows.wix]` sub-tables carry
+/// options that only one format understands.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct WindowsConfig {
-    /// Installer format: "nsis" (default) or "wix".
+    /// Package formats to produce (e.g. `["exe"]`, `["exe", "nsis"]`, `["wix"]`).
+    ///
+    /// When set, this overrides `package.formats` for Windows builds.
+    #[serde(default)]
+    pub formats: Vec<String>,
+
+    /// Legacy single-format shorthand: `"exe"`, `"nsis"`, or `"wix"`.
+    ///
+    /// Used when neither `[windows].formats` nor `package.formats` names a
+    /// Windows format. Prefer `formats` for new configs.
     #[serde(default)]
     pub installer: Option<String>,
 
-    /// Code signing certificate path.
+    /// Path to a `.pfx` / `.p12` code signing certificate (prefer `SHIP_WINDOWS_CERTIFICATE_PATH`).
+    ///
+    /// Supply the certificate password via `SHIP_WINDOWS_CERTIFICATE_PASSWORD`
+    /// rather than in `Ship.toml`.
     #[serde(default)]
     pub certificate_path: Option<PathBuf>,
 
-    /// Certificate thumbprint (for store-based certs).
+    /// Certificate thumbprint for store-based certs (prefer `SHIP_WINDOWS_CERTIFICATE_THUMBPRINT`).
     #[serde(default)]
     pub certificate_thumbprint: Option<String>,
 
-    /// Timestamp server URL.
+    /// Timestamp server URL (overridden by `SHIP_WINDOWS_TIMESTAMP_URL`).
     #[serde(default)]
     pub timestamp_url: Option<String>,
 
-    /// Digest algorithm (e.g. "sha256").
+    /// Use RFC 3161 Time-Stamp Protocol (`/tr` + `/td`) instead of Authenticode `/t`.
+    #[serde(default)]
+    pub tsp: bool,
+
+    /// Digest algorithm for Authenticode signing (default: `"sha256"`).
     #[serde(default)]
     pub digest_algorithm: Option<String>,
+
+    /// Allow installing an older version over a newer one (default: `true`).
+    #[serde(default = "default_true")]
+    pub allow_downgrades: bool,
+
+    /// Custom signing command containing `%1` as the file placeholder
+    /// (overridden by `SHIP_WINDOWS_SIGN_COMMAND`).
+    #[serde(default)]
+    pub sign_command: Option<String>,
+
+    /// Portable `.exe` options (`[windows.exe]`).
+    #[serde(default)]
+    pub exe: Option<PortableExeConfig>,
+
+    /// NSIS installer options (`[windows.nsis]`).
+    #[serde(default)]
+    pub nsis: Option<NsisConfig>,
+
+    /// WiX MSI installer options (`[windows.wix]`).
+    #[serde(default)]
+    pub wix: Option<WixConfig>,
+}
+
+impl Default for WindowsConfig {
+    fn default() -> Self {
+        Self {
+            formats: Vec::new(),
+            installer: None,
+            certificate_path: None,
+            certificate_thumbprint: None,
+            timestamp_url: None,
+            tsp: false,
+            digest_algorithm: None,
+            allow_downgrades: true,
+            sign_command: None,
+            exe: None,
+            nsis: None,
+            wix: None,
+        }
+    }
+}
+
+/// Portable `.exe` options (`[windows.exe]`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct PortableExeConfig {
+    /// Embed the application `.ico` into the PE executable (default: `true`).
+    #[serde(default = "default_true")]
+    pub embed_icon: bool,
+
+    /// Embed a Windows application manifest into the PE executable (default: `true`).
+    ///
+    /// When `manifest` is unset and the compiled binary does not already carry
+    /// an embedded manifest, cargo-ship embeds a PerMonitorV2 DPI-aware, UTF-8,
+    /// `asInvoker` manifest.
+    #[serde(default = "default_true")]
+    pub embed_manifest: bool,
+
+    /// Path to a custom Windows `.manifest` XML file to embed.
+    #[serde(default)]
+    pub manifest: Option<PathBuf>,
+
+    /// Embed Windows `VS_VERSION_INFO` metadata (product name, version, description,
+    /// company) into the PE executable (default: `true`).
+    #[serde(default = "default_true")]
+    pub embed_version_info: bool,
+}
+
+impl Default for PortableExeConfig {
+    fn default() -> Self {
+        Self {
+            embed_icon: true,
+            embed_manifest: true,
+            manifest: None,
+            embed_version_info: true,
+        }
+    }
+}
+
+/// NSIS installer options (`[windows.nsis]`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct NsisConfig {
+    /// Compression algorithm: `"zlib"`, `"bzip2"`, `"lzma"` (default), or `"off"`.
+    #[serde(default)]
+    pub compression: Option<String>,
+
+    /// Install scope: `"current-user"` (default), `"per-machine"`, or `"both"`.
+    #[serde(default)]
+    pub install_mode: Option<String>,
+
+    /// NSIS installer languages (e.g. `["English", "German"]`).
+    #[serde(default)]
+    pub languages: Vec<String>,
+
+    /// Show a language picker before the installer runs when multiple languages are configured.
+    #[serde(default)]
+    pub display_language_selector: bool,
+
+    /// Path to a custom `.nsi` Handlebars template.
+    #[serde(default)]
+    pub template: Option<PathBuf>,
+
+    /// Custom NSIS script snippet inserted before the install section.
+    #[serde(default)]
+    pub preinstall_section: Option<String>,
+
+    /// Path to a 150x57 BMP header image for installer pages.
+    #[serde(default)]
+    pub header_image: Option<PathBuf>,
+
+    /// Path to a 164x314 BMP sidebar image for Welcome and Finish pages.
+    #[serde(default)]
+    pub sidebar_image: Option<PathBuf>,
+
+    /// Path to an `.ico` used as the installer's own icon (defaults to the app `.ico`).
+    #[serde(default)]
+    pub installer_icon: Option<PathBuf>,
+
+    /// App data paths offered for optional cleanup during uninstall
+    /// (e.g. `["$LOCALAPPDATA/$PUBLISHER/$PRODUCTNAME"]`).
+    #[serde(default)]
+    pub appdata_paths: Vec<String>,
+}
+
+/// WiX MSI installer options (`[windows.wix]`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct WixConfig {
+    /// WiX language identifiers (e.g. `["en-US", "de-DE"]`).
+    #[serde(default)]
+    pub languages: Vec<String>,
+
+    /// Path to a custom `.wxs` template.
+    #[serde(default)]
+    pub template: Option<PathBuf>,
+
+    /// Path to a 493x58 BMP banner image for installer dialogs.
+    #[serde(default)]
+    pub banner_path: Option<PathBuf>,
+
+    /// Path to a 493x312 BMP image for Welcome and Finish dialogs.
+    #[serde(default)]
+    pub dialog_image_path: Option<PathBuf>,
+
+    /// Enable FIPS-compliant algorithms in WiX.
+    #[serde(default)]
+    pub fips_compliant: bool,
 }
 
 /// Linux-specific configuration.
@@ -502,7 +670,7 @@ pub enum HookStage {
 pub enum Platform {
     /// macOS (.app, .dmg)
     Macos,
-    /// Windows (NSIS, MSI)
+    /// Windows (portable .exe, NSIS, MSI)
     Windows,
     /// Linux (.deb, AppImage, RPM, Flatpak)
     Linux,
@@ -536,7 +704,7 @@ impl Platform {
     pub fn formats(&self) -> &'static [&'static str] {
         match self {
             Platform::Macos => &["app", "dmg"],
-            Platform::Windows => &["nsis", "wix", "msi"],
+            Platform::Windows => &["exe", "nsis", "wix", "msi"],
             Platform::Linux => &["deb", "appimage", "pacman"],
             Platform::Web => &[],
         }
@@ -563,6 +731,7 @@ impl ShipConfig {
     pub fn formats_for(&self, platform: Platform) -> Result<Vec<String>, ShipError> {
         let platform_formats = match platform {
             Platform::Linux => self.linux.as_ref().map(|l| &l.formats),
+            Platform::Windows => self.windows.as_ref().map(|w| &w.formats),
             _ => None,
         };
 
@@ -584,6 +753,26 @@ impl ShipConfig {
         }
 
         if self.package.formats.is_empty() {
+            // Fall back to legacy `[windows].installer` shorthand if present.
+            if platform == Platform::Windows
+                && let Some(installer) = self
+                    .windows
+                    .as_ref()
+                    .and_then(|w| w.installer.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                if !platform.produces(installer) {
+                    return Err(ShipError::Config {
+                        message: format!(
+                            "[windows] installer = \"{installer}\" is not a valid Windows format \
+                             (expected one of: {})",
+                            platform.formats().join(", "),
+                        ),
+                    });
+                }
+                return Ok(vec![installer.to_string()]);
+            }
             return Ok(Vec::new());
         }
 
@@ -723,8 +912,9 @@ fn default_hook_timeout() -> u64 {
 pub fn validate_hook_path(project_root: &Path, hook: &str) -> Result<PathBuf, ShipError> {
     let path = Path::new(hook);
 
-    // Reject absolute paths
-    if path.is_absolute() {
+    // Reject absolute or rooted paths (on Windows, `/usr/bin/evil` or
+    // `\Windows\cmd.exe` has `has_root() == true` even without a drive prefix).
+    if path.is_absolute() || path.has_root() {
         return Err(ShipError::Hook {
             command: hook.into(),
             exit_code: -1,
