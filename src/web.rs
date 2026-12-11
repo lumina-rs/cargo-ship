@@ -340,7 +340,20 @@ fn compile_manual(
             if bg_wasm.is_file() {
                 emit_output(progress, "Optimizing WASM binary with wasm-opt -Oz");
                 let mut opt_cmd = Command::new(wasm_opt_path);
-                opt_cmd.args(["-Oz", "-o"]).arg(&bg_wasm).arg(&bg_wasm);
+                // Stripped Rust WASM binaries (strip = "symbols") drop the
+                // `target_features` custom section; pass Rust's default wasm32
+                // features explicitly so wasm-opt validates them.
+                opt_cmd
+                    .args([
+                        "-Oz",
+                        "--enable-bulk-memory",
+                        "--enable-nontrapping-float-to-int",
+                        "--enable-sign-ext",
+                        "--enable-mutable-globals",
+                        "-o",
+                    ])
+                    .arg(&bg_wasm)
+                    .arg(&bg_wasm);
 
                 match run_streaming(&mut opt_cmd, progress, cancel, None, Some(bg_wasm.clone()))? {
                     RunOutcome::Cancelled => return Err(ShipError::Cancelled),
