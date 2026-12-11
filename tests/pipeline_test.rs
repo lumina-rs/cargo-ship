@@ -183,7 +183,15 @@ fn pipeline_streams_cargo_stderr_to_output_events() {
     let lines: Arc<Mutex<Vec<(String, bool)>>> = Arc::new(Mutex::new(Vec::new()));
     let lines_cb = Arc::clone(&lines);
 
-    let err = ShipPipeline::new(minimal_config())
+    // Linux's default format set includes AppImage, which requires an icon;
+    // pick a format that builds without one so the test reaches compilation.
+    let mut config = minimal_config();
+    config.linux = Some(cargo_ship::config::LinuxConfig {
+        formats: vec!["deb".into()],
+        ..Default::default()
+    });
+
+    let err = ShipPipeline::new(config)
         .project_dir(dir.path())
         .on_progress(move |ev| {
             if let cargo_ship::pipeline::PipelineEvent::Output { line, is_stderr } = ev {

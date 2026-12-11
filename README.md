@@ -53,7 +53,7 @@ If `cargo-packager` alone covers your needs, use it directly — it's excellent.
 
 ## Platform Status
 
-- **Linux (`.deb`, pacman):** verified end-to-end (pure-Rust `.deb` packaging, hicolor icons, `.desktop` entry with `StartupNotify=true`). AppImage mapping is wired through `cargo-packager`.
+- **Linux (`.deb`, AppImage, pacman):** verified end-to-end (pure-Rust `.deb` packaging, hicolor icons, `.desktop` entry with `StartupNotify=true`, AppImage with automatic `AppRun` `0755` permission fixup).
 - **macOS (`.app`, `.dmg`, universal binary):** `.app` bundling (including spaced display names via `binary-name` and optional icons) verified end-to-end; `.dmg`, `lipo`, codesigning, and Apple ID notarization credentials are wired through `cargo-packager`.
 - **Windows (portable `.exe`, NSIS, WiX MSI):** portable `.exe` verified end-to-end on Windows (stages `<Product>.exe` under `target/ship/`, embeds multi-res `.ico`, PerMonitorV2 DPI-aware + UTF-8 manifest, and `VS_VERSION_INFO` in pure Rust via `editpe`, and supports `signtool.exe` / `.pfx` / custom `sign-command`). NSIS (`[windows.nsis]`) and WiX (`[windows.wix]`) config mapping and automatic `.ico` installer icon wiring are wired through `cargo-packager`.
 - **Web (WASM / PWA):** implemented (`src/web.rs`) — auto-detects Trunk (`data-trunk` in `index.html`) or runs `cargo build --target wasm32-unknown-unknown` + `wasm-bindgen` + optional `wasm-opt -Oz`, copies web icons, writes `manifest.json`, and optionally emits a cache-first `sw.js`.

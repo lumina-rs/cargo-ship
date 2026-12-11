@@ -178,11 +178,28 @@ pub fn validate_for(config: &ShipConfig, platform: Platform) -> Result<(), ShipE
     if platform == Platform::Web {
         return Ok(());
     }
-    for format in config.formats_for(platform)? {
+    let requested = config.formats_for(platform)?;
+    for format in &requested {
         if platform == Platform::Windows && format.eq_ignore_ascii_case("exe") {
             continue;
         }
-        parse_format(&format)?;
+        parse_format(format)?;
+    }
+    if platform == Platform::Linux {
+        // cargo-packager's Linux platform default includes AppImage, and its
+        // AppImage bundler hard-requires a square icon. Reject missing icons
+        // here rather than after paying for a full release build.
+        let explicit_appimage = requested.iter().any(|f| f.eq_ignore_ascii_case("appimage"));
+        if (requested.is_empty() || explicit_appimage) && config.icons.source.is_none() {
+            let message = if explicit_appimage {
+                "AppImage packaging requires an application icon; set [icons].source to a square PNG (1024x1024 recommended)"
+            } else {
+                "Linux default formats include AppImage, which requires an application icon; set [icons].source to a square PNG (1024x1024 recommended), or set [linux].formats (e.g. [\"deb\"])"
+            };
+            return Err(ShipError::Config {
+                message: message.into(),
+            });
+        }
     }
     if platform == Platform::Windows
         && let Some(nsis) = config.windows.as_ref().and_then(|w| w.nsis.as_ref())
@@ -636,6 +653,156 @@ fn apply_default_desktop_template(
     Ok(())
 }
 
+/// Name of cargo-ship's bundled `linuxdeploy` input plugin that repairs
+/// `AppDir/AppRun` permissions before `appimagetool` runs.
+///
+/// Must contain no hyphens: `linuxdeploy` treats the first hyphen after
+/// `linuxdeploy-plugin-` as an arch/variant separator and truncates the plugin
+/// name there.
+const APPIMAGE_APPRUN_FIXUP_PLUGIN_NAME: &str = "cargoship";
+
+/// `linuxdeploy` input plugin that ensures `AppDir/AppRun` is `0755`.
+///
+/// cargo-packager 0.11 caches `AppRun-<arch>` with mode `0764` (copied into
+/// `AppDir/AppRun` as `0744` under a `0022` umask), which newer `appimagetool`
+/// builds reject because group/other execute bits are missing. Running this as
+/// a `linuxdeploy` input plugin fixes `AppDir/AppRun` right before
+/// `--output appimage` invokes `appimagetool` — including on a fresh machine
+/// with an empty cache or a restrictive umask.
+const APPIMAGE_APPRUN_FIXUP_PLUGIN: &str = r#"#!/usr/bin/env sh
+set -eu
+case "${1:-}" in
+  --plugin-api-version) echo "0"; exit 0 ;;
+  --plugin-type) echo "input"; exit 0 ;;
+esac
+appdir=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --appdir)
+      if [ "$#" -lt 2 ]; then
+        break
+      fi
+      appdir="$2"
+      shift 2
+      ;;
+    --appdir=*)
+      appdir="${1#--appdir=}"
+      shift
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+if [ -n "$appdir" ] && [ -e "$appdir/AppRun" ]; then
+  chmod 0755 "$appdir/AppRun"
+fi
+"#;
+
+/// Whether `cargo_packager::package` will build a Linux AppImage for `config`.
+fn needs_appimage(config: &cargo_packager::Config, platform: Platform) -> bool {
+    if platform != Platform::Linux {
+        return false;
+    }
+    match config.formats.as_deref() {
+        // `None` selects cargo-packager's Linux platform default (Deb, AppImage, Pacman).
+        None => true,
+        Some(formats) => formats.iter().any(|f| {
+            matches!(
+                f,
+                cargo_packager::PackageFormat::AppImage
+                    | cargo_packager::PackageFormat::Default
+                    | cargo_packager::PackageFormat::All
+            )
+        }),
+    }
+}
+
+/// Directory where cargo-packager caches AppImage tools (`<cache>/.cargo-packager/AppImage`).
+///
+/// Matches `cargo_packager::package::context::Context::new`: `dirs::cache_dir()`
+/// (on Linux: `$XDG_CACHE_HOME` if absolute, else `$HOME/.cache`) falling back
+/// to `out_dir`.
+fn appimage_tools_dir(out_dir: &Path) -> PathBuf {
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(|h| PathBuf::from(h).join(".cache"))
+        })
+        .unwrap_or_else(|| out_dir.to_path_buf());
+    cache.join(".cargo-packager").join("AppImage")
+}
+
+#[cfg(unix)]
+fn set_mode_0755(path: &Path) -> Result<(), ShipError> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).map_err(|e| {
+        ShipError::Io {
+            path: Some(path.to_path_buf()),
+            source: e,
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn set_mode_0755(_path: &Path) -> Result<(), ShipError> {
+    Ok(())
+}
+
+/// Stage cargo-ship's `AppRun` permission-fixup plugin into `tools_dir` and
+/// register it with `config.appimage` so `appimagetool` never rejects `AppRun`.
+///
+/// Pre-populating the plugin file in `tools_dir` causes cargo-packager to skip
+/// downloading its (empty) URL and pass `--plugin cargoship` directly
+/// to `linuxdeploy`. Any already-cached `AppRun-*` files in `tools_dir` are
+/// also bumped to `0755`.
+fn apply_appimage_apprun_fixup(
+    config: &mut cargo_packager::Config,
+    tools_dir: &Path,
+) -> Result<(), ShipError> {
+    std::fs::create_dir_all(tools_dir).map_err(|e| ShipError::Io {
+        path: Some(tools_dir.to_path_buf()),
+        source: e,
+    })?;
+
+    let plugin_path = tools_dir.join(format!(
+        "linuxdeploy-plugin-{APPIMAGE_APPRUN_FIXUP_PLUGIN_NAME}.sh"
+    ));
+    std::fs::write(&plugin_path, APPIMAGE_APPRUN_FIXUP_PLUGIN).map_err(|e| ShipError::Io {
+        path: Some(plugin_path.clone()),
+        source: e,
+    })?;
+    set_mode_0755(&plugin_path)?;
+
+    if let Ok(entries) = std::fs::read_dir(tools_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_apprun = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("AppRun-"));
+            if is_apprun && path.is_file() {
+                set_mode_0755(&path)?;
+            }
+        }
+    }
+
+    let appimage = config
+        .appimage
+        .get_or_insert_with(cargo_packager::config::AppImageConfig::default);
+    let plugins = appimage
+        .linuxdeploy_plugins
+        .get_or_insert_with(HashMap::new);
+    plugins
+        .entry(APPIMAGE_APPRUN_FIXUP_PLUGIN_NAME.to_string())
+        .or_default();
+
+    Ok(())
+}
+
 /// Run the bundling stage (portable Windows `.exe` and/or `cargo-packager`).
 pub fn bundle(
     config: &ShipConfig,
@@ -694,6 +861,13 @@ pub fn bundle(
         if needs_default_desktop_template(&packager_config) {
             let out_dir = packager_config.out_dir.clone();
             apply_default_desktop_template(&mut packager_config, &out_dir)?;
+        }
+
+        // Work around cargo-packager 0.11 caching AppRun-<arch> as 0764, which
+        // newer appimagetool builds reject unless AppDir/AppRun is >= 0755.
+        if needs_appimage(&packager_config, platform) {
+            let tools_dir = appimage_tools_dir(&packager_config.out_dir);
+            apply_appimage_apprun_fixup(&mut packager_config, &tools_dir)?;
         }
 
         emit(progress, "Invoking cargo-packager");
@@ -1086,5 +1260,187 @@ formats = ["exe", "nsis"]
             with_formats.formats_for(Platform::Windows).unwrap(),
             vec!["exe", "nsis"]
         );
+    }
+
+    #[test]
+    fn validate_for_rejects_appimage_without_icon_and_allows_deb_or_pacman() {
+        let appimage_no_icon: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[linux]
+formats = ["appimage"]
+"#,
+        )
+        .unwrap();
+        let err = validate_for(&appimage_no_icon, Platform::Linux).unwrap_err();
+        assert!(
+            err.to_string().contains("[icons].source"),
+            "unexpected error: {err}"
+        );
+
+        // Empty Linux formats select cargo-packager's default (which includes AppImage).
+        let default_no_icon: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "demo"
+version = "0.1.0"
+"#,
+        )
+        .unwrap();
+        assert!(validate_for(&default_no_icon, Platform::Linux).is_err());
+
+        // `.deb` and `pacman` remain valid without an icon.
+        let deb_no_icon: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[linux]
+formats = ["deb", "pacman"]
+"#,
+        )
+        .unwrap();
+        assert!(validate_for(&deb_no_icon, Platform::Linux).is_ok());
+
+        // AppImage passes validation once `[icons].source` is set.
+        let appimage_with_icon: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[icons]
+source = "assets/icon.png"
+
+[linux]
+formats = ["appimage"]
+"#,
+        )
+        .unwrap();
+        assert!(validate_for(&appimage_with_icon, Platform::Linux).is_ok());
+    }
+
+    #[test]
+    fn needs_appimage_matches_linux_appimage_and_defaults_only() {
+        let default_cfg = cargo_packager::Config::default();
+        assert!(needs_appimage(&default_cfg, Platform::Linux));
+        assert!(!needs_appimage(&default_cfg, Platform::Macos));
+        assert!(!needs_appimage(&default_cfg, Platform::Windows));
+
+        let mut deb_only = cargo_packager::Config::default();
+        deb_only.formats = Some(vec![cargo_packager::PackageFormat::Deb]);
+        assert!(!needs_appimage(&deb_only, Platform::Linux));
+
+        let mut appimage = cargo_packager::Config::default();
+        appimage.formats = Some(vec![
+            cargo_packager::PackageFormat::Deb,
+            cargo_packager::PackageFormat::AppImage,
+        ]);
+        assert!(needs_appimage(&appimage, Platform::Linux));
+    }
+
+    #[test]
+    fn appimage_apprun_fixup_stages_plugin_and_fixes_permissions() {
+        // linuxdeploy splits plugin names on the first hyphen.
+        assert!(!APPIMAGE_APPRUN_FIXUP_PLUGIN_NAME.contains('-'));
+        let dir = tempfile::tempdir().unwrap();
+        let tools_dir = dir.path().join("AppImage");
+        std::fs::create_dir_all(&tools_dir).unwrap();
+
+        let cached_apprun = tools_dir.join("AppRun-x86_64");
+        std::fs::write(&cached_apprun, b"#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cached_apprun, std::fs::Permissions::from_mode(0o764))
+                .unwrap();
+        }
+
+        let mut cfg = cargo_packager::Config::default();
+        let mut appimage_cfg = cargo_packager::config::AppImageConfig::default();
+        appimage_cfg.linuxdeploy_plugins = Some(HashMap::from([(
+            "custom".to_string(),
+            "https://example.com/plugin.sh".to_string(),
+        )]));
+        cfg.appimage = Some(appimage_cfg);
+
+        apply_appimage_apprun_fixup(&mut cfg, &tools_dir).unwrap();
+
+        let plugins = cfg
+            .appimage
+            .as_ref()
+            .and_then(|a| a.linuxdeploy_plugins.as_ref())
+            .expect("plugins map");
+        assert_eq!(
+            plugins.get("custom").map(String::as_str),
+            Some("https://example.com/plugin.sh")
+        );
+        assert_eq!(
+            plugins
+                .get(APPIMAGE_APPRUN_FIXUP_PLUGIN_NAME)
+                .map(String::as_str),
+            Some("")
+        );
+
+        let plugin_path = tools_dir.join(format!(
+            "linuxdeploy-plugin-{APPIMAGE_APPRUN_FIXUP_PLUGIN_NAME}.sh"
+        ));
+        assert!(plugin_path.is_file());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let cached_mode = std::fs::metadata(&cached_apprun)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(cached_mode, 0o755);
+
+            let plugin_mode = std::fs::metadata(&plugin_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(plugin_mode, 0o755);
+
+            // Verify linuxdeploy protocol queries and AppDir/AppRun chmod behavior.
+            let api = std::process::Command::new(&plugin_path)
+                .arg("--plugin-api-version")
+                .output()
+                .unwrap();
+            assert!(api.status.success());
+            assert_eq!(String::from_utf8_lossy(&api.stdout).trim(), "0");
+
+            let kind = std::process::Command::new(&plugin_path)
+                .arg("--plugin-type")
+                .output()
+                .unwrap();
+            assert!(kind.status.success());
+            assert_eq!(String::from_utf8_lossy(&kind.stdout).trim(), "input");
+
+            let appdir = dir.path().join("demo.AppDir");
+            std::fs::create_dir_all(&appdir).unwrap();
+            let appdir_apprun = appdir.join("AppRun");
+            std::fs::write(&appdir_apprun, b"#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&appdir_apprun, std::fs::Permissions::from_mode(0o744))
+                .unwrap();
+
+            let run = std::process::Command::new(&plugin_path)
+                .args(["--appdir", appdir.to_str().unwrap()])
+                .output()
+                .unwrap();
+            assert!(run.status.success());
+            let fixed_mode = std::fs::metadata(&appdir_apprun)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(fixed_mode, 0o755);
+        }
     }
 }
