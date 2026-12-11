@@ -24,6 +24,26 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// Maximum number of trailing stderr lines retained in [`ProcessOutcome::stderr_tail`].
 const STDERR_TAIL_LIMIT: usize = 20;
 
+/// Windows process creation flag preventing a console window from opening when
+/// a GUI-subsystem host (such as `lumina-builder`) spawns CLI tools (`cargo`,
+/// `rustup`, `signtool`, hooks).
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Configure `cmd` so spawning it from a GUI-subsystem host on Windows does
+/// not flash a transient console window. No-op on non-Windows targets.
+pub(crate) fn suppress_console_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
 /// Cooperative cancellation handle shared between a caller and a running pipeline.
 #[derive(Debug, Clone, Default)]
 pub struct CancelToken {
@@ -91,6 +111,7 @@ pub(crate) fn run_streaming(
         return Ok(RunOutcome::Cancelled);
     }
 
+    suppress_console_window(cmd);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

@@ -137,10 +137,10 @@ impl HostProbe<'static> {
 }
 
 fn query_rustup_targets() -> Option<BTreeSet<String>> {
-    let output = Command::new("rustup")
-        .args(["target", "list", "--installed"])
-        .output()
-        .ok()?;
+    let mut cmd = Command::new("rustup");
+    cmd.args(["target", "list", "--installed"]);
+    crate::process::suppress_console_window(&mut cmd);
+    let output = cmd.output().ok()?;
     if !output.status.success() {
         return None;
     }
