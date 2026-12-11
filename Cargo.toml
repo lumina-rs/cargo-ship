@@ -78,6 +78,12 @@ mcp = ["dep:rmcp", "dep:tokio", "dep:schemars", "dep:tracing", "dep:tracing-subs
 # table covers every target (examples, tests, benches), not just the library.
 unsafe_code = "forbid"
 
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
 [lints.clippy]
 unwrap_used = "warn"
 expect_used = "warn"

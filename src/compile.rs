@@ -97,6 +97,8 @@ pub fn compile_with_cancel(
         tok.check()?;
     }
 
+    warn_on_unoptimized_release_profile(project_dir, progress);
+
     let binary_name = config.package.binary_name();
 
     if platform == Platform::Macos && config.package.universal_binary {
@@ -257,6 +259,102 @@ fn emit(progress: &Option<ProgressCallback>, msg: &str) {
     }
 }
 
+fn emit_warning(progress: &Option<ProgressCallback>, msg: &str) {
+    if let Some(cb) = progress {
+        cb(PipelineEvent::Warning {
+            message: msg.to_string(),
+        });
+    }
+}
+
+/// Inspect `project_dir/Cargo.toml` (falling back to an enclosing workspace
+/// root if the member manifest omits `[profile.release]`) and emit a non-fatal
+/// warning when LTO or symbol stripping is not enabled.
+fn warn_on_unoptimized_release_profile(project_dir: &Path, progress: &Option<ProgressCallback>) {
+    let Some(contents) = read_effective_release_manifest(project_dir) else {
+        return;
+    };
+    if let Some(warning) = release_profile_warning(&contents) {
+        emit_warning(progress, warning);
+    }
+}
+
+/// Read the `Cargo.toml` whose `[profile.release]` Cargo will apply for
+/// `project_dir`: `project_dir/Cargo.toml` if it defines `[profile.release]` or
+/// is itself a workspace root, otherwise the nearest enclosing `[workspace]`
+/// manifest.
+fn read_effective_release_manifest(project_dir: &Path) -> Option<String> {
+    let local_path = project_dir.join("Cargo.toml");
+    let local_contents = std::fs::read_to_string(&local_path).ok()?;
+    let local_doc = local_contents.parse::<toml::Table>().ok()?;
+    let local_has_profile = local_doc
+        .get("profile")
+        .and_then(toml::Value::as_table)
+        .and_then(|p| p.get("release"))
+        .is_some();
+    if local_has_profile || local_doc.contains_key("workspace") {
+        return Some(local_contents);
+    }
+
+    // Walk up to find an enclosing Cargo workspace root (Cargo reads profiles
+    // from the workspace root for workspace members).
+    let mut dir = project_dir.parent();
+    while let Some(parent) = dir {
+        let candidate = parent.join("Cargo.toml");
+        if candidate.is_file()
+            && let Ok(contents) = std::fs::read_to_string(&candidate)
+            && let Ok(doc) = contents.parse::<toml::Table>()
+            && doc.contains_key("workspace")
+        {
+            return Some(contents);
+        }
+        dir = parent.parent();
+    }
+
+    Some(local_contents)
+}
+
+/// Return a non-fatal warning message if `[profile.release]` in `cargo_toml`
+/// does not enable LTO or symbol stripping.
+fn release_profile_warning(cargo_toml: &str) -> Option<&'static str> {
+    let doc = cargo_toml.parse::<toml::Table>().ok()?;
+    let release = doc
+        .get("profile")
+        .and_then(toml::Value::as_table)
+        .and_then(|p| p.get("release"))
+        .and_then(toml::Value::as_table);
+
+    let has_lto = release.and_then(|r| r.get("lto")).is_some_and(|v| match v {
+        toml::Value::Boolean(b) => *b,
+        toml::Value::String(s) => matches!(s.as_str(), "thin" | "fat"),
+        _ => false,
+    });
+
+    let has_strip = release
+        .and_then(|r| r.get("strip"))
+        .is_some_and(|v| match v {
+            toml::Value::Boolean(b) => *b,
+            toml::Value::String(s) => s == "symbols",
+            _ => false,
+        });
+
+    match (has_lto, has_strip) {
+        (true, true) => None,
+        (false, false) => Some(
+            "Cargo.toml [profile.release] does not enable LTO or symbol stripping \
+             (lto = \"fat\"/\"thin\", strip = \"symbols\") — release binaries may be much larger than necessary",
+        ),
+        (false, true) => Some(
+            "Cargo.toml [profile.release] does not enable LTO \
+             (lto = \"fat\" or \"thin\") — release binaries may be larger than necessary",
+        ),
+        (true, false) => Some(
+            "Cargo.toml [profile.release] does not strip symbols \
+             (strip = \"symbols\") — release binaries may include multi-MB symbol tables",
+        ),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -310,5 +408,56 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, ShipError::Cancelled));
+    }
+
+    #[test]
+    fn release_profile_warning_detects_missing_lto_and_strip() {
+        let bare = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+        let msg = release_profile_warning(bare).unwrap();
+        assert!(msg.contains("LTO") && msg.contains("strip"));
+
+        let only_panic = "[package]\nname = \"demo\"\n[profile.release]\npanic = \"abort\"\n";
+        let msg = release_profile_warning(only_panic).unwrap();
+        assert!(msg.contains("LTO") && msg.contains("strip"));
+
+        let only_lto = "[package]\nname = \"demo\"\n[profile.release]\nlto = \"thin\"\n";
+        let msg = release_profile_warning(only_lto).unwrap();
+        assert!(msg.contains("strip") && !msg.contains("LTO"));
+
+        let only_strip = "[package]\nname = \"demo\"\n[profile.release]\nstrip = true\n";
+        let msg = release_profile_warning(only_strip).unwrap();
+        assert!(msg.contains("LTO") && !msg.contains("strip"));
+
+        let lto_off =
+            "[package]\nname = \"demo\"\n[profile.release]\nlto = \"off\"\nstrip = \"none\"\n";
+        assert!(release_profile_warning(lto_off).is_some());
+
+        let complete_strings =
+            "[package]\nname = \"demo\"\n[profile.release]\nlto = \"fat\"\nstrip = \"symbols\"\n";
+        assert!(release_profile_warning(complete_strings).is_none());
+
+        let complete_bools =
+            "[package]\nname = \"demo\"\n[profile.release]\nlto = true\nstrip = true\n";
+        assert!(release_profile_warning(complete_bools).is_none());
+    }
+
+    #[test]
+    fn read_effective_release_manifest_falls_back_to_workspace_root() {
+        let ws = tempfile::tempdir().unwrap();
+        std::fs::write(
+            ws.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"app\"]\n[profile.release]\nlto = \"fat\"\nstrip = \"symbols\"\n",
+        )
+        .unwrap();
+        let app_dir = ws.path().join("app");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::write(
+            app_dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+
+        let contents = read_effective_release_manifest(&app_dir).unwrap();
+        assert!(release_profile_warning(&contents).is_none());
     }
 }
