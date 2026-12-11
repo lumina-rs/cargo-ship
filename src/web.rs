@@ -190,7 +190,7 @@ pub fn assemble_pwa(
         emit_output(progress, "Wrote service worker sw.js");
     }
 
-    dir_size_bytes(dist_dir)
+    crate::pipeline::dir_size_bytes(dist_dir)
 }
 
 // ---------------------------------------------------------------------------
@@ -718,39 +718,6 @@ fn collect_relative_files_inner(
     Ok(())
 }
 
-/// Recursively compute the total size in bytes of all regular files under `dir`.
-fn dir_size_bytes(dir: &Path) -> Result<u64, ShipError> {
-    let mut total = 0u64;
-    let entries = fs::read_dir(dir).map_err(|e| ShipError::Io {
-        path: Some(dir.to_path_buf()),
-        source: e,
-    })?;
-
-    for entry in entries {
-        let entry = entry.map_err(|e| ShipError::Io {
-            path: Some(dir.to_path_buf()),
-            source: e,
-        })?;
-        let path = entry.path();
-        let file_type = entry.file_type().map_err(|e| ShipError::Io {
-            path: Some(path.clone()),
-            source: e,
-        })?;
-
-        if file_type.is_dir() {
-            total = total.saturating_add(dir_size_bytes(&path)?);
-        } else if file_type.is_file() {
-            let meta = entry.metadata().map_err(|e| ShipError::Io {
-                path: Some(path),
-                source: e,
-            })?;
-            total = total.saturating_add(meta.len());
-        }
-    }
-
-    Ok(total)
-}
-
 fn emit_output(progress: &Option<ProgressCallback>, msg: &str) {
     if let Some(cb) = progress {
         cb(PipelineEvent::Output {
@@ -1050,19 +1017,6 @@ version = "0.1.0"
         assert!(pos_manifest < pos_wasm);
         // Duplicate "./index.html" should be deduplicated.
         assert_eq!(sw.matches(r#""./index.html""#).count(), 1);
-    }
-
-    #[test]
-    fn dir_size_bytes_sums_nested_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let nested = dir.path().join("assets").join("fonts");
-        fs::create_dir_all(&nested).unwrap();
-
-        fs::write(dir.path().join("index.html"), vec![0u8; 100]).unwrap();
-        fs::write(dir.path().join("assets").join("app.js"), vec![0u8; 250]).unwrap();
-        fs::write(nested.join("sans.woff2"), vec![0u8; 50]).unwrap();
-
-        assert_eq!(dir_size_bytes(dir.path()).unwrap(), 400);
     }
 
     #[test]

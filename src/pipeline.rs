@@ -34,6 +34,7 @@
 use crate::bundler;
 use crate::compile;
 use crate::config::{HookEnv, HookStage, Platform, ShipConfig};
+use crate::error::ShipError;
 use crate::hooks;
 use crate::icons;
 pub use crate::preflight::{
@@ -44,6 +45,7 @@ use crate::process::ProgressCallback;
 use crate::web::{self, WebBuildMode};
 use crate::windows;
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -304,7 +306,7 @@ impl ShipPipeline {
             .iter()
             .zip(bundle_output.formats.iter())
         {
-            let size_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            let size_bytes = artifact_size_bytes(path).unwrap_or(0);
             outputs.push(PackageOutput {
                 path: path.clone(),
                 format: format.clone(),
@@ -765,7 +767,8 @@ pub struct PackageOutput {
     /// Platform this artifact targets.
     pub platform: Platform,
 
-    /// File size in bytes.
+    /// Total size in bytes (for bundle directories such as `.app` or web output,
+    /// the recursive sum of regular files inside).
     pub size_bytes: u64,
 }
 
@@ -780,4 +783,104 @@ pub struct PipelineStep {
 
     /// Hook commands that would run after this stage.
     pub hooks_after: Vec<String>,
+}
+
+/// Compute the total size in bytes of an artifact on disk.
+///
+/// Regular files return their byte length. Directories (such as macOS `.app`
+/// bundles or web `dist/` trees) return the recursive sum of regular files
+/// inside them rather than the directory inode size.
+pub(crate) fn artifact_size_bytes(path: &Path) -> Result<u64, ShipError> {
+    let meta = fs::metadata(path).map_err(|e| ShipError::Io {
+        path: Some(path.to_path_buf()),
+        source: e,
+    })?;
+    if meta.is_dir() {
+        dir_size_bytes(path)
+    } else {
+        Ok(meta.len())
+    }
+}
+
+/// Recursively compute the total size in bytes of all regular files under `dir`.
+///
+/// Uses `DirEntry::file_type()` (non-following) so symlinks inside macOS
+/// framework bundles are neither double-counted nor traversed into cycles.
+pub(crate) fn dir_size_bytes(dir: &Path) -> Result<u64, ShipError> {
+    let mut total = 0u64;
+    let entries = fs::read_dir(dir).map_err(|e| ShipError::Io {
+        path: Some(dir.to_path_buf()),
+        source: e,
+    })?;
+
+    for entry in entries {
+        let entry = entry.map_err(|e| ShipError::Io {
+            path: Some(dir.to_path_buf()),
+            source: e,
+        })?;
+        let path = entry.path();
+        let file_type = entry.file_type().map_err(|e| ShipError::Io {
+            path: Some(path.clone()),
+            source: e,
+        })?;
+
+        if file_type.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&path)?);
+        } else if file_type.is_file() {
+            let meta = entry.metadata().map_err(|e| ShipError::Io {
+                path: Some(path),
+                source: e,
+            })?;
+            total = total.saturating_add(meta.len());
+        }
+    }
+
+    Ok(total)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artifact_size_bytes_returns_regular_file_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("app.dmg");
+        fs::write(&file, vec![0u8; 1234]).unwrap();
+
+        assert_eq!(artifact_size_bytes(&file).unwrap(), 1234);
+    }
+
+    #[test]
+    fn artifact_size_bytes_sums_nested_bundle_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Music Visualizer.app");
+        let macos = app.join("Contents").join("MacOS");
+        let resources = app.join("Contents").join("Resources");
+        fs::create_dir_all(&macos).unwrap();
+        fs::create_dir_all(&resources).unwrap();
+
+        fs::write(app.join("Contents").join("Info.plist"), vec![0u8; 100]).unwrap();
+        fs::write(macos.join("music-visualizer"), vec![0u8; 250]).unwrap();
+        fs::write(resources.join("icon.icns"), vec![0u8; 50]).unwrap();
+
+        assert_eq!(artifact_size_bytes(&app).unwrap(), 400);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dir_size_bytes_skips_symlinks_without_double_counting_or_looping() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let real_file = dir.path().join("binary");
+        fs::write(&real_file, vec![0u8; 300]).unwrap();
+
+        // Symlink to an existing file (must not double-count) and cyclic dir symlink.
+        symlink(&real_file, dir.path().join("binary-link")).unwrap();
+        symlink(dir.path(), dir.path().join("self-loop")).unwrap();
+
+        assert_eq!(dir_size_bytes(dir.path()).unwrap(), 300);
+    }
 }
