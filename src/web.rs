@@ -92,24 +92,30 @@ pub fn compile_web(
         tok.check()?;
     }
 
-    // Warn (non-fatally) if Cargo.toml exists without opt-level = "z" or "s".
-    let cargo_toml_path = project_dir.join("Cargo.toml");
-    if cargo_toml_path.is_file()
-        && let Ok(contents) = fs::read_to_string(&cargo_toml_path)
-        && !has_wasm_size_profile(&contents)
-    {
-        emit_warning(
-            progress,
-            "Cargo.toml does not set [profile.release] opt-level = \"z\" or \"s\" — \
-             WASM bundles may be larger than necessary",
-        );
+    config.validate_build()?;
+
+    // Warn (non-fatally) if Cargo.toml lacks opt-level = "z" or "s" on a
+    // non-dev profile.
+    if !config.build.is_dev_profile() {
+        let profile = config.build.profile_name();
+        if let Some(contents) = compile::read_effective_profile_manifest(project_dir, profile)
+            && !has_wasm_size_profile(&contents, profile)
+        {
+            emit_warning(
+                progress,
+                &format!(
+                    "Cargo.toml does not set [profile.{profile}] opt-level = \"z\" or \"s\" — \
+                     WASM bundles may be larger than necessary"
+                ),
+            );
+        }
     }
 
     let mode = detect_mode(project_dir, config.web.as_ref());
     let out_dir = output_dir(project_dir);
 
     match mode {
-        WebBuildMode::Trunk => compile_with_trunk(project_dir, &out_dir, progress, cancel)?,
+        WebBuildMode::Trunk => compile_with_trunk(config, project_dir, &out_dir, progress, cancel)?,
         WebBuildMode::Manual => compile_manual(config, project_dir, &out_dir, progress, cancel)?,
     }
 
@@ -178,7 +184,7 @@ pub fn assemble_pwa(
         let assets = collect_relative_files(dist_dir)?;
         let cache_name = format!(
             "{}-v{}",
-            slugify(config.package.binary_name()),
+            slugify(config.effective_binary_name()),
             config.package.version
         );
         let sw_js = render_service_worker(&cache_name, &assets);
@@ -197,7 +203,41 @@ pub fn assemble_pwa(
 // Compilation helpers
 // ---------------------------------------------------------------------------
 
+fn trunk_build_args(config: &ShipConfig, dist_arg: &Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = vec!["build".into()];
+
+    let profile = config.build.profile_name();
+    if profile == "release" {
+        args.push("--release".into());
+    } else if profile != "dev" {
+        args.push("--cargo-profile".into());
+        args.push(profile.into());
+    }
+
+    args.push("--dist".into());
+    args.push(dist_arg.as_os_str().to_os_string());
+
+    if let Some(example) = config.build.example() {
+        args.push("--example".into());
+        args.push(example.into());
+    }
+    if config.build.no_default_features {
+        args.push("--no-default-features".into());
+    }
+    if config.build.all_features {
+        args.push("--all-features".into());
+    }
+    if !config.build.features.is_empty() {
+        let joined: Vec<&str> = config.build.features.iter().map(|s| s.trim()).collect();
+        args.push("--features".into());
+        args.push(joined.join(",").into());
+    }
+
+    args
+}
+
 fn compile_with_trunk(
+    config: &ShipConfig,
     project_dir: &Path,
     out_dir: &Path,
     progress: &Option<ProgressCallback>,
@@ -208,15 +248,22 @@ fn compile_with_trunk(
         hint: "Install Trunk: cargo install trunk".into(),
     })?;
 
+    if config.build.package().is_some() {
+        emit_warning(
+            progress,
+            "[build].package is ignored when building with Trunk — \
+             point Trunk at a workspace member via <link data-trunk rel=\"rust\" href=\"...\"> in index.html",
+        );
+    }
+
     prepare_clean_dir(out_dir)?;
     let dist_arg = absolutize(out_dir);
 
     emit_output(progress, "Building WASM bundle with trunk");
 
+    let args = trunk_build_args(config, &dist_arg);
     let mut cmd = Command::new(trunk_path);
-    cmd.args(["build", "--release", "--dist"])
-        .arg(&dist_arg)
-        .current_dir(project_dir);
+    cmd.args(&args).current_dir(project_dir);
 
     match run_streaming(
         &mut cmd,
@@ -245,10 +292,9 @@ fn compile_manual(
 ) -> Result<(), ShipError> {
     emit_output(progress, &format!("Compiling for {WASM_TARGET_TRIPLE}"));
 
+    let cargo_args = compile::cargo_build_args(config, WASM_TARGET_TRIPLE, false);
     let mut cargo_cmd = Command::new("cargo");
-    cargo_cmd
-        .args(["build", "--release", "--target", WASM_TARGET_TRIPLE])
-        .current_dir(project_dir);
+    cargo_cmd.args(&cargo_args).current_dir(project_dir);
 
     match run_streaming(
         &mut cargo_cmd,
@@ -280,11 +326,14 @@ fn compile_manual(
         tok.check()?;
     }
 
-    let stem = wasm_stem(config.package.binary_name());
-    let wasm_path = compile::target_dir(project_dir)
+    let stem = wasm_stem(config.effective_binary_name());
+    let mut wasm_dir = compile::target_dir(project_dir)
         .join(WASM_TARGET_TRIPLE)
-        .join("release")
-        .join(format!("{stem}.wasm"));
+        .join(config.build.target_profile_dir());
+    if config.build.example().is_some() {
+        wasm_dir = wasm_dir.join("examples");
+    }
+    let wasm_path = wasm_dir.join(format!("{stem}.wasm"));
 
     if !wasm_path.is_file() {
         return Err(ShipError::Compile {
@@ -454,19 +503,14 @@ fn is_trunk_html(html: &str) -> bool {
     html.to_ascii_lowercase().contains("data-trunk")
 }
 
-/// Returns `true` if `cargo_toml` configures `[profile.release]` with
-/// `opt-level = "z"` or `opt-level = "s"`.
-fn has_wasm_size_profile(cargo_toml: &str) -> bool {
+/// Returns `true` if `cargo_toml` configures `[profile.<profile>]` (following
+/// `inherits`) with `opt-level = "z"` or `opt-level = "s"`.
+fn has_wasm_size_profile(cargo_toml: &str, profile: &str) -> bool {
     let Ok(doc) = cargo_toml.parse::<toml::Table>() else {
         return false;
     };
-    let opt_level = doc
-        .get("profile")
-        .and_then(toml::Value::as_table)
-        .and_then(|p| p.get("release"))
-        .and_then(toml::Value::as_table)
-        .and_then(|r| r.get("opt-level"))
-        .and_then(toml::Value::as_str);
+    let opt_level =
+        compile::resolve_profile_value(&doc, profile, "opt-level").and_then(toml::Value::as_str);
     matches!(opt_level, Some("z" | "s"))
 }
 
@@ -1022,16 +1066,71 @@ version = "0.1.0"
     #[test]
     fn has_wasm_size_profile_checks_opt_level_z_and_s() {
         assert!(has_wasm_size_profile(
-            "[package]\nname = \"demo\"\n\n[profile.release]\nopt-level = \"z\"\n"
+            "[package]\nname = \"demo\"\n\n[profile.release]\nopt-level = \"z\"\n",
+            "release",
         ));
         assert!(has_wasm_size_profile(
-            "[package]\nname = \"demo\"\n\n[profile.release]\nopt-level = \"s\"\n"
+            "[package]\nname = \"demo\"\n\n[profile.release]\nopt-level = \"s\"\n",
+            "release",
+        ));
+        assert!(has_wasm_size_profile(
+            "[package]\nname = \"demo\"\n\n[profile.release]\nopt-level = \"s\"\n\n[profile.dist]\ninherits = \"release\"\n",
+            "dist",
         ));
         assert!(!has_wasm_size_profile(
-            "[package]\nname = \"demo\"\n\n[profile.release]\nopt-level = 3\n"
+            "[package]\nname = \"demo\"\n\n[profile.release]\nopt-level = 3\n",
+            "release",
         ));
-        assert!(!has_wasm_size_profile("[package]\nname = \"demo\"\n"));
-        assert!(!has_wasm_size_profile("not valid toml {{{"));
+        assert!(!has_wasm_size_profile(
+            "[package]\nname = \"demo\"\n",
+            "release",
+        ));
+        assert!(!has_wasm_size_profile("not valid toml {{{", "release"));
+    }
+
+    #[test]
+    fn trunk_build_args_maps_profile_example_and_features() {
+        let cfg = parse_config(
+            r#"
+[package]
+name = "Demo"
+version = "0.1.0"
+
+[build]
+profile = "dist"
+example = "web_demo"
+no-default-features = true
+features = ["webgl", "audio"]
+"#,
+        );
+        let args: Vec<String> = trunk_build_args(&cfg, Path::new("/tmp/dist"))
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "build",
+                "--cargo-profile",
+                "dist",
+                "--dist",
+                "/tmp/dist",
+                "--example",
+                "web_demo",
+                "--no-default-features",
+                "--features",
+                "webgl,audio",
+            ]
+        );
+
+        let dev_cfg = parse_config(
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[build]\nprofile = \"dev\"\n",
+        );
+        let dev_args: Vec<String> = trunk_build_args(&dev_cfg, Path::new("/tmp/dist"))
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(dev_args, vec!["build", "--dist", "/tmp/dist"]);
     }
 
     #[test]

@@ -16,6 +16,10 @@ pub struct ShipConfig {
     /// Package metadata (name, version, identifier, etc.).
     pub package: PackageConfig,
 
+    /// Cargo compilation settings (`[build]`).
+    #[serde(default)]
+    pub build: BuildConfig,
+
     /// Icon generation settings.
     #[serde(default)]
     pub icons: IconConfig,
@@ -99,6 +103,96 @@ impl PackageConfig {
             .as_deref()
             .filter(|s| !s.is_empty())
             .unwrap_or(&self.name)
+    }
+}
+
+/// Cargo compilation settings (`[build]`).
+///
+/// Controls which Cargo workspace package, target, build profile, and feature
+/// set `cargo build` compiles before icons, bundling, and packaging run. All
+/// fields are optional; omitting `[build]` builds the crate's binary
+/// (`package.binary-name`) in the `release` profile with default features.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct BuildConfig {
+    /// Cargo workspace package to build (`cargo build -p <package>`).
+    ///
+    /// Use this when running `cargo ship` from a workspace root or targeting a
+    /// specific workspace member.
+    #[serde(default)]
+    pub package: Option<String>,
+
+    /// Cargo `[[example]]` target to build (`cargo build --example <name>`)
+    /// instead of a `[[bin]]` target.
+    ///
+    /// Mutually exclusive with `package.binary-name`: when set, `cargo-ship`
+    /// compiles the named example and resolves the binary from
+    /// `<target-dir>/<triple>/<profile>/examples/`.
+    #[serde(default)]
+    pub example: Option<String>,
+
+    /// Cargo build profile (`--profile <name>`).
+    ///
+    /// Defaults to `"release"`. Built-in `"release"` passes `--release`;
+    /// `"dev"` passes `--profile dev` (output under `debug/`); any custom
+    /// profile (e.g. `"dist"`, `"embedded"`) passes `--profile <name>` and
+    /// reads from `<target-dir>/<triple>/<name>/`.
+    #[serde(default)]
+    pub profile: Option<String>,
+
+    /// Cargo features to enable (`--features a,b`).
+    #[serde(default)]
+    pub features: Vec<String>,
+
+    /// Disable the crate's default features (`--no-default-features`).
+    #[serde(default)]
+    pub no_default_features: bool,
+
+    /// Enable all available features (`--all-features`).
+    #[serde(default)]
+    pub all_features: bool,
+}
+
+impl BuildConfig {
+    /// Effective workspace package name, if set and non-empty.
+    pub fn package(&self) -> Option<&str> {
+        self.package
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Effective Cargo `[[example]]` target name, if set and non-empty.
+    pub fn example(&self) -> Option<&str> {
+        self.example
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Effective Cargo profile name (`"release"` when omitted).
+    pub fn profile_name(&self) -> &str {
+        self.profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("release")
+    }
+
+    /// Directory name Cargo writes artifacts into under `<target-dir>/<triple>/`.
+    ///
+    /// Cargo maps the built-in `dev` profile to `debug/`; `release` and all
+    /// custom profiles write into a directory with the profile's own name.
+    pub fn target_profile_dir(&self) -> &str {
+        match self.profile_name() {
+            "dev" => "debug",
+            other => other,
+        }
+    }
+
+    /// Returns `true` when the active profile is Cargo's built-in `dev` profile.
+    pub fn is_dev_profile(&self) -> bool {
+        self.profile_name() == "dev"
     }
 }
 
@@ -806,6 +900,100 @@ impl ShipConfig {
 
         Ok(matching)
     }
+
+    /// Effective compiled binary filename stem for this configuration.
+    ///
+    /// Uses `[build].example` when set, otherwise `package.binary_name()`.
+    pub fn effective_binary_name(&self) -> &str {
+        self.build
+            .example()
+            .unwrap_or_else(|| self.package.binary_name())
+    }
+
+    /// Validate `[build]` settings before invoking `cargo` or `trunk`.
+    ///
+    /// Rejects contradictory target/feature combinations, invalid Cargo
+    /// profile aliases such as `"debug"`, and flag-like or empty tokens.
+    pub fn validate_build(&self) -> Result<(), ShipError> {
+        let build = &self.build;
+
+        validate_optional_cargo_token("[build].package", build.package.as_deref())?;
+        validate_optional_cargo_token("[build].example", build.example.as_deref())?;
+        validate_optional_cargo_token("[build].profile", build.profile.as_deref())?;
+
+        if build.example().is_some()
+            && self
+                .package
+                .binary_name
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+        {
+            return Err(ShipError::Config {
+                message: "package.binary-name and [build].example cannot both be set — \
+                          choose one Cargo target to build"
+                    .into(),
+            });
+        }
+
+        if build.profile_name() == "debug" {
+            return Err(ShipError::Config {
+                message: "[build].profile = \"debug\" is not a Cargo profile; use \"dev\" instead"
+                    .into(),
+            });
+        }
+
+        if build.all_features && (build.no_default_features || !build.features.is_empty()) {
+            return Err(ShipError::Config {
+                message: "[build].all-features cannot be combined with \
+                          no-default-features or features"
+                    .into(),
+            });
+        }
+
+        for feat in &build.features {
+            let trimmed = feat.trim();
+            if trimmed.is_empty() {
+                return Err(ShipError::Config {
+                    message: "[build].features entries must not be empty".into(),
+                });
+            }
+            if trimmed.starts_with('-') || trimmed.chars().any(char::is_whitespace) {
+                return Err(ShipError::Config {
+                    message: format!(
+                        "[build].features contains invalid feature name \"{feat}\" \
+                         (must not contain whitespace or start with '-')"
+                    ),
+                });
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn validate_optional_cargo_token(field: &str, value: Option<&str>) -> Result<(), ShipError> {
+    let Some(raw) = value else {
+        return Ok(());
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ShipError::Config {
+            message: format!("{field} must not be empty when specified"),
+        });
+    }
+    if trimmed.starts_with('-')
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+    {
+        return Err(ShipError::Config {
+            message: format!(
+                "{field} = \"{raw}\" is not a valid Cargo target/profile name \
+                 (must not contain whitespace, path separators, or start with '-')"
+            ),
+        });
+    }
+    Ok(())
 }
 
 impl HooksConfig {
@@ -858,7 +1046,7 @@ impl HookEnv {
         vars.insert("SHIP_PACKAGE_NAME".into(), config.package.name.clone());
         vars.insert(
             "SHIP_BINARY_NAME".into(),
-            config.package.binary_name().to_string(),
+            config.effective_binary_name().to_string(),
         );
         vars.insert("SHIP_VERSION".into(), config.package.version.clone());
         vars.insert("SHIP_PLATFORM".into(), platform.as_str().into());
@@ -1383,6 +1571,173 @@ version = "1.0.0"
         let config: ShipConfig = toml::from_str(MINIMAL_TOML).expect("parse");
         assert_eq!(config.package.binary_name, None);
         assert_eq!(config.package.binary_name(), "test-app");
+    }
+
+    #[test]
+    fn build_config_parses_all_fields_and_resolves_profile_dirs() {
+        let config: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "Workspace App"
+binary-name = "ws-app"
+version = "0.1.0"
+
+[build]
+package = "ws-app-crate"
+profile = "dist"
+features = ["metal", "lumina/text"]
+no-default-features = true
+"#,
+        )
+        .expect("parse");
+
+        assert!(config.validate_build().is_ok());
+        assert_eq!(config.build.package(), Some("ws-app-crate"));
+        assert_eq!(config.build.example(), None);
+        assert_eq!(config.build.profile_name(), "dist");
+        assert_eq!(config.build.target_profile_dir(), "dist");
+        assert!(!config.build.is_dev_profile());
+        assert_eq!(config.build.features, vec!["metal", "lumina/text"]);
+        assert!(config.build.no_default_features);
+        assert!(!config.build.all_features);
+        assert_eq!(config.effective_binary_name(), "ws-app");
+    }
+
+    #[test]
+    fn build_config_dev_profile_maps_to_debug_target_dir() {
+        let config: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[build]
+profile = "dev"
+"#,
+        )
+        .expect("parse");
+
+        assert!(config.validate_build().is_ok());
+        assert_eq!(config.build.profile_name(), "dev");
+        assert_eq!(config.build.target_profile_dir(), "debug");
+        assert!(config.build.is_dev_profile());
+    }
+
+    #[test]
+    fn build_config_example_sets_effective_binary_name_and_hook_env() {
+        let config: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "Music Visualizer"
+version = "0.1.0"
+
+[build]
+example = "music_visualizer"
+"#,
+        )
+        .expect("parse");
+
+        assert!(config.validate_build().is_ok());
+        assert_eq!(config.effective_binary_name(), "music_visualizer");
+
+        let env = HookEnv::new(&config, Platform::Macos, config.build.profile_name());
+        assert_eq!(
+            env.vars.get("SHIP_PACKAGE_NAME").unwrap(),
+            "Music Visualizer"
+        );
+        assert_eq!(
+            env.vars.get("SHIP_BINARY_NAME").unwrap(),
+            "music_visualizer"
+        );
+        assert_eq!(env.vars.get("SHIP_PROFILE").unwrap(), "release");
+    }
+
+    #[test]
+    fn validate_build_rejects_conflicting_and_invalid_settings() {
+        let both_targets: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "Music Visualizer"
+binary-name = "music-visualizer"
+version = "0.1.0"
+
+[build]
+example = "music_visualizer"
+"#,
+        )
+        .expect("parse");
+        assert!(
+            both_targets
+                .validate_build()
+                .unwrap_err()
+                .to_string()
+                .contains("cannot both be set")
+        );
+
+        let debug_profile: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[build]
+profile = "debug"
+"#,
+        )
+        .expect("parse");
+        assert!(
+            debug_profile
+                .validate_build()
+                .unwrap_err()
+                .to_string()
+                .contains("use \"dev\"")
+        );
+
+        let all_plus_features: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[build]
+all-features = true
+features = ["foo"]
+"#,
+        )
+        .expect("parse");
+        assert!(
+            all_plus_features
+                .validate_build()
+                .unwrap_err()
+                .to_string()
+                .contains("all-features")
+        );
+
+        let flag_injection: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[build]
+package = "--manifest-path=/etc/passwd"
+"#,
+        )
+        .expect("parse");
+        assert!(flag_injection.validate_build().is_err());
+
+        let bad_feature: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[build]
+features = ["--release"]
+"#,
+        )
+        .expect("parse");
+        assert!(bad_feature.validate_build().is_err());
     }
 
     #[test]

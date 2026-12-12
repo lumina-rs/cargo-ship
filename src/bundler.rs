@@ -247,8 +247,8 @@ pub fn build_packager_config(
     };
 
     // Binary: cargo-packager resolves from binaries_dir using the compiled
-    // Cargo binary name, which may differ from the user-facing `product_name`.
-    let binary = cargo_packager::config::Binary::new(pkg.binary_name()).main(true);
+    // Cargo binary or example name, which may differ from `product_name`.
+    let binary = cargo_packager::config::Binary::new(config.effective_binary_name()).main(true);
 
     // Icon paths as strings (cargo-packager expects string paths/globs)
     let icons: Vec<String> = icon_paths
@@ -308,7 +308,7 @@ pub fn build_packager_config(
         let mut linux_cfg = cargo_packager::config::LinuxConfig::default();
         linux_cfg.generate_desktop_entry = linux.desktop_entry;
         packager_config.linux = Some(linux_cfg);
-        packager_config.deb = Some(build_deb_config(&linux, pkg));
+        packager_config.deb = Some(build_deb_config(&linux, config));
         packager_config.appimage = Some(build_appimage_config(&linux));
         packager_config.pacman = Some(build_pacman_config(&linux));
     }
@@ -375,8 +375,9 @@ fn debian_package_slug(raw: &str) -> Option<String> {
 /// Build the Debian-specific cargo-packager config.
 fn build_deb_config(
     linux: &crate::config::LinuxConfig,
-    pkg: &crate::config::PackageConfig,
+    config: &ShipConfig,
 ) -> cargo_packager::config::DebianConfig {
+    let pkg = &config.package;
     let mut deb = cargo_packager::config::DebianConfig::default();
     let cfg = linux.deb.clone().unwrap_or_default();
 
@@ -389,13 +390,16 @@ fn build_deb_config(
     deb.section = cfg.section.clone();
     deb.priority = cfg.priority.clone();
     deb.desktop_template = cfg.desktop_template.clone();
-    // When `binary-name` separates the display name from the Cargo binary
-    // (e.g. "Order History" vs "order-history"), default the Debian Package
-    // field to the sanitized binary slug so dpkg never sees spaces or capitals.
-    deb.package_name = cfg
-        .package_name
-        .clone()
-        .or_else(|| pkg.binary_name.as_deref().and_then(debian_package_slug));
+    // When `binary-name` or `[build].example` separates the display name from
+    // the Cargo binary (e.g. "Order History" vs "order-history"), default the
+    // Debian Package field to the sanitized binary slug so dpkg never sees
+    // spaces or capitals.
+    deb.package_name = cfg.package_name.clone().or_else(|| {
+        pkg.binary_name
+            .as_deref()
+            .or_else(|| config.build.example())
+            .and_then(debian_package_slug)
+    });
     deb.files = file_map(&cfg.files);
 
     deb

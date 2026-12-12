@@ -133,7 +133,7 @@ fn assembly_identity_name(config: &ShipConfig) -> String {
         .identifier
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| config.package.binary_name());
+        .unwrap_or_else(|| config.effective_binary_name());
 
     let sanitized: String = raw
         .chars()
@@ -238,7 +238,7 @@ fn build_version_info(config: &ShipConfig, output_filename: &str) -> VersionInfo
     );
     table.strings.insert(
         "InternalName".into(),
-        config.package.binary_name().to_string(),
+        config.effective_binary_name().to_string(),
     );
     table
         .strings
@@ -274,7 +274,7 @@ pub fn package_portable_exe(
         source: e,
     })?;
 
-    let filename = portable_exe_filename(&config.package.name, config.package.binary_name());
+    let filename = portable_exe_filename(&config.package.name, config.effective_binary_name());
     let dest_path = out_dir.join(&filename);
 
     emit(

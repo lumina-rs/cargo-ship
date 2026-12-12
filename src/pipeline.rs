@@ -132,8 +132,9 @@ impl ShipPipeline {
             })?,
         };
 
-        // Reject a bad format or category now rather than after paying for a
-        // full release build.
+        // Reject a bad build config, format, or category now rather than after
+        // paying for a full release build.
+        self.config.validate_build()?;
         bundler::validate_for(&self.config, platform)?;
 
         if platform == Platform::Web {
@@ -161,7 +162,7 @@ impl ShipPipeline {
 
         // Post-compile hooks
         self.check_cancelled()?;
-        let mut hook_env = HookEnv::new(&self.config, platform, "release")
+        let mut hook_env = HookEnv::new(&self.config, platform, self.config.build.profile_name())
             .with_binary_path(&compile_output.binary_path)
             .with_target_triple(&compile_output.target_triple);
         hooks::run_hooks_with_cancel(
@@ -359,7 +360,7 @@ impl ShipPipeline {
 
         // Post-compile hooks
         self.check_cancelled()?;
-        let mut hook_env = HookEnv::new(&self.config, platform, "release")
+        let mut hook_env = HookEnv::new(&self.config, platform, self.config.build.profile_name())
             .with_binary_path(&web_compile.dist_dir)
             .with_target_triple(web::WASM_TARGET_TRIPLE);
         hooks::run_hooks_with_cancel(
@@ -496,9 +497,38 @@ impl ShipPipeline {
 
         let mut steps = Vec::new();
 
+        let mut details = Vec::new();
+        if let Some(pkg) = self.config.build.package() {
+            details.push(format!("-p {pkg}"));
+        }
+        if let Some(example) = self.config.build.example() {
+            details.push(format!("--example {example}"));
+        }
+        let profile = self.config.build.profile_name();
+        if profile != "release" {
+            details.push(format!("--profile {profile}"));
+        }
+        if self.config.build.no_default_features {
+            details.push("--no-default-features".into());
+        }
+        if self.config.build.all_features {
+            details.push("--all-features".into());
+        }
+        if !self.config.build.features.is_empty() {
+            details.push(format!(
+                "--features {}",
+                self.config.build.features.join(",")
+            ));
+        }
+        let compile_desc = if details.is_empty() {
+            "Compile with cargo build".to_string()
+        } else {
+            format!("Compile with cargo build ({})", details.join(" "))
+        };
+
         steps.push(PipelineStep {
             stage: Stage::Compile,
-            description: "Compile with cargo build".into(),
+            description: compile_desc,
             hooks_after: self
                 .config
                 .hooks

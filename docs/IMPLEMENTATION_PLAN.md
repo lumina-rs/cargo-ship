@@ -97,8 +97,9 @@ compile ──▶ [post-compile] ──▶ icons ──▶ [pre-bundle] ──�
 - [x] **Build output discovery**: Locate compiled binary in `target/<triple>/release/` (with `.exe` on Windows), honouring `CARGO_TARGET_DIR` across `compile`, `icons`, and `bundler` (`build.target-dir` in `.cargo/config.toml` is still not read)
 
 ### Remaining work
-- [ ] **Workspace support**: `--package` flag for workspaces; auto-detect binary name from `Cargo.toml`
-- [ ] **Tests**: Command construction verification (mock process execution), currently tested only via integration test
+- [x] **Workspace & Cargo build knobs (`[build]`)**: `package` (`-p`), `--bin` scoping, `example` (`--example`), `profile` (`--profile` with `inherits` profile-warning checks), `features` / `no-default-features` / `all-features`, and workspace-member `target/` resolution
+- [x] **Tests**: Command construction verification (`cargo_build_args`, `trunk_build_args`, `expected_binary_path`) plus end-to-end workspace/profile/feature/example compile tests
+- [ ] **Auto-detect binary name**: Infer `binary-name` from `Cargo.toml` when omitted
 
 ## Phase 3: Icon Generation
 **Status**: Complete

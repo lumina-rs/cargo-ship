@@ -95,6 +95,15 @@ homepage = "https://example.com"
 formats = ["app", "dmg", "deb", "appimage"]
 universal-binary = true
 
+[build]
+# Optional Cargo build knobs (omit [build] for `cargo build --release --bin <binary-name>`)
+# package = "my-app-crate"            # Workspace member (`-p <package>`)
+# example = "demo"                    # Build an `[[example]]` target (mutually exclusive with binary-name)
+# profile = "dist"                    # Custom Cargo profile (`--profile <name>`, default: "release")
+# features = ["metal", "audio"]       # Extra Cargo features (`--features ...`)
+# no-default-features = false         # Disable crate default features
+# all-features = false                # Enable all crate features
+
 [icons]
 # Optional: omit `source` to bundle without an icon (emits a warning).
 # Provide one high-res PNG (1024x1024 recommended) to generate all sizes:
