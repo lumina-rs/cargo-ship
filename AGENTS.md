@@ -1,4 +1,4 @@
-# Claude Code Context for cargo-ship
+# Agent Context for cargo-ship
 
 cargo-ship builds, bundles, signs, and distributes Rust applications (GUI or CLI) for macOS, Windows, Linux, and WASM. It works for any Rust binary — Lumina apps, egui, iced, Slint, or plain CLI tools.
 
