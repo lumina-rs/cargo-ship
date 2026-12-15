@@ -18,6 +18,25 @@ use std::time::{Duration, Instant};
 /// Shared progress callback signature used across pipeline stages.
 pub type ProgressCallback = Arc<dyn Fn(PipelineEvent) + Send + Sync>;
 
+/// Emit a non-error progress output line if a callback is registered.
+pub(crate) fn emit_output(progress: &Option<ProgressCallback>, msg: impl Into<String>) {
+    if let Some(cb) = progress {
+        cb(PipelineEvent::Output {
+            line: msg.into(),
+            is_stderr: false,
+        });
+    }
+}
+
+/// Emit a non-fatal warning event if a callback is registered.
+pub(crate) fn emit_warning(progress: &Option<ProgressCallback>, msg: impl Into<String>) {
+    if let Some(cb) = progress {
+        cb(PipelineEvent::Warning {
+            message: msg.into(),
+        });
+    }
+}
+
 /// Poll interval while waiting for a child process and checking cancellation.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
@@ -176,6 +195,41 @@ pub(crate) fn run_streaming(
     }
 }
 
+/// Run `cmd` via [`run_streaming`] and map cancellation, timeouts, and non-zero
+/// exits into [`ShipError`].
+///
+/// `label` identifies the command in error messages (e.g. `"lipo -create"`).
+/// `make_err` constructs the stage-appropriate [`ShipError`] variant from the
+/// formatted message and optional process exit code.
+pub(crate) fn run_checked<F>(
+    cmd: &mut Command,
+    label: &str,
+    progress: &Option<ProgressCallback>,
+    cancel: Option<&CancelToken>,
+    io_path: Option<PathBuf>,
+    make_err: F,
+) -> Result<(), ShipError>
+where
+    F: FnOnce(String, Option<i32>) -> ShipError,
+{
+    match run_streaming(cmd, progress, cancel, None, io_path)? {
+        RunOutcome::Cancelled => Err(ShipError::Cancelled),
+        RunOutcome::TimedOut => Err(make_err(format!("{label} timed out"), None)),
+        RunOutcome::Exited(outcome) if !outcome.success => {
+            let message = if outcome.stderr_tail.is_empty() {
+                match outcome.exit_code {
+                    Some(code) => format!("{label} failed (exit code {code})"),
+                    None => format!("{label} failed"),
+                }
+            } else {
+                format!("{label} failed:\n{}", outcome.stderr_tail)
+            };
+            Err(make_err(message, outcome.exit_code))
+        }
+        RunOutcome::Exited(_) => Ok(()),
+    }
+}
+
 fn spawn_pipe_reader<R: Read + Send + 'static>(
     pipe: R,
     is_stderr: bool,
@@ -313,5 +367,60 @@ mod tests {
             elapsed < Duration::from_secs(5),
             "timeout took too long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn run_checked_maps_success_failure_and_cancellation() {
+        let mut ok_cmd = shell_cmd("true");
+        run_checked(&mut ok_cmd, "true", &None, None, None, |message, _| {
+            ShipError::Web { message }
+        })
+        .unwrap();
+
+        let mut err_cmd = shell_cmd("echo boom >&2; exit 7");
+        let err = run_checked(
+            &mut err_cmd,
+            "my-tool",
+            &None,
+            None,
+            None,
+            |message, exit_code| ShipError::Compile { message, exit_code },
+        )
+        .unwrap_err();
+        match err {
+            ShipError::Compile { message, exit_code } => {
+                assert!(message.contains("my-tool failed:\n"));
+                assert!(message.contains("boom"));
+                assert_eq!(exit_code, Some(7));
+            }
+            other => panic!("expected Compile error, got {other:?}"),
+        }
+
+        let mut quiet_err_cmd = shell_cmd("exit 3");
+        let err = run_checked(
+            &mut quiet_err_cmd,
+            "quiet-tool",
+            &None,
+            None,
+            None,
+            |message, _| ShipError::Sign { message },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("quiet-tool failed (exit code 3)"));
+
+        let token = CancelToken::new();
+        token.cancel();
+        let mut cancelled_cmd = Command::new("this-binary-does-not-exist-cargo-ship-test");
+        let err = run_checked(
+            &mut cancelled_cmd,
+            "missing",
+            &None,
+            Some(&token),
+            None,
+            |message, _| ShipError::Web { message },
+        )
+        .unwrap_err();
+        assert!(matches!(err, ShipError::Cancelled));
     }
 }

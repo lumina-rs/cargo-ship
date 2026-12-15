@@ -809,9 +809,61 @@ impl Platform {
         let format = format.to_lowercase();
         self.formats().contains(&format.as_str())
     }
+
+    /// Parse an optional platform name, defaulting to [`Platform::host`] when `None`.
+    pub fn resolve(name: Option<&str>) -> Result<Self, ShipError> {
+        match name {
+            Some(s) => s.parse(),
+            None => Ok(Self::host()),
+        }
+    }
+}
+
+impl std::str::FromStr for Platform {
+    type Err = ShipError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "macos" | "mac" | "darwin" => Ok(Platform::Macos),
+            "windows" | "win" => Ok(Platform::Windows),
+            "linux" => Ok(Platform::Linux),
+            "web" | "wasm" => Ok(Platform::Web),
+            other => Err(ShipError::Config {
+                message: format!("unknown platform: {other}"),
+            }),
+        }
+    }
 }
 
 impl ShipConfig {
+    /// Load and parse a `Ship.toml` configuration from `path`.
+    ///
+    /// Returns [`ShipError::Config`] if the file does not exist or cannot be parsed
+    /// as valid TOML, and [`ShipError::Io`] on read failures.
+    pub fn load(path: &Path) -> Result<Self, ShipError> {
+        if !path.exists() {
+            return Err(ShipError::Config {
+                message: format!(
+                    "Ship.toml not found at {}. Run `cargo ship init` to create one.",
+                    path.display()
+                ),
+            });
+        }
+
+        let contents = std::fs::read_to_string(path).map_err(|e| ShipError::Io {
+            path: Some(path.to_path_buf()),
+            source: e,
+        })?;
+
+        toml::from_str(&contents).map_err(|e| ShipError::Config {
+            message: format!("failed to parse {}: {e}", path.display()),
+        })
+    }
+
+    /// Load `Ship.toml` from `project_dir` (i.e. `project_dir.join("Ship.toml")`).
+    pub fn load_from_dir(project_dir: &Path) -> Result<Self, ShipError> {
+        Self::load(&project_dir.join("Ship.toml"))
+    }
     /// The formats to build for `platform`.
     ///
     /// A platform's own `formats` list wins outright. Otherwise
@@ -1089,6 +1141,23 @@ fn default_hook_timeout() -> u64 {
     300
 }
 
+/// Read an environment variable, returning `None` if unset or whitespace-only.
+pub(crate) fn env_non_empty(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Resolve `path` relative to `project_dir`, returning it unchanged if already absolute.
+pub(crate) fn resolve_project_path(project_dir: &Path, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        project_dir.join(path)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Hook path validation (H2)
 // ---------------------------------------------------------------------------
@@ -1251,6 +1320,7 @@ pub fn validate_all_hook_paths(config: &ShipConfig, project_root: &Path) -> Resu
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -1532,6 +1602,60 @@ post-compile = ["global.sh"]
         assert_eq!(Platform::Windows.as_str(), "windows");
         assert_eq!(Platform::Linux.as_str(), "linux");
         assert_eq!(Platform::Web.as_str(), "web");
+    }
+
+    #[test]
+    fn platform_from_str_and_resolve() {
+        for (input, expected) in [
+            ("macos", Platform::Macos),
+            ("MAC", Platform::Macos),
+            ("darwin", Platform::Macos),
+            ("windows", Platform::Windows),
+            ("win", Platform::Windows),
+            ("linux", Platform::Linux),
+            ("web", Platform::Web),
+            ("wasm", Platform::Web),
+            ("  MacOS  ", Platform::Macos),
+        ] {
+            assert_eq!(input.parse::<Platform>().expect("parse platform"), expected);
+            assert_eq!(
+                Platform::resolve(Some(input)).expect("resolve platform"),
+                expected
+            );
+        }
+        assert_eq!(
+            Platform::resolve(None).expect("default host"),
+            Platform::host()
+        );
+        assert!("solaris".parse::<Platform>().is_err());
+    }
+
+    #[test]
+    fn ship_config_load_reads_and_reports_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("Ship.toml");
+        let err = ShipConfig::load(&missing).unwrap_err();
+        assert!(err.to_string().contains("Ship.toml not found"));
+
+        std::fs::write(&missing, MINIMAL_TOML).expect("write Ship.toml");
+        let loaded = ShipConfig::load_from_dir(dir.path()).expect("load Ship.toml");
+        assert_eq!(loaded.package.name, "test-app");
+        assert_eq!(loaded.package.version, "0.1.0");
+
+        std::fs::write(&missing, "not valid = [toml").expect("write invalid");
+        let parse_err = ShipConfig::load(&missing).unwrap_err();
+        assert!(parse_err.to_string().contains("failed to parse"));
+    }
+
+    #[test]
+    fn resolve_project_path_preserves_absolute_and_joins_relative() {
+        let project = Path::new("/workspace/app");
+        assert_eq!(
+            resolve_project_path(project, Path::new("certs/cert.pfx")),
+            PathBuf::from("/workspace/app/certs/cert.pfx")
+        );
+        let abs = std::env::temp_dir().join("cert.pfx");
+        assert_eq!(resolve_project_path(project, &abs), abs);
     }
 
     // -- HookEnv --

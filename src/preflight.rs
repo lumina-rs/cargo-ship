@@ -6,9 +6,10 @@
 //! unavailable targets explain *why* they cannot run before a build starts.
 
 use crate::compile;
-use crate::config::{Platform, ShipConfig};
+use crate::config::{Platform, ShipConfig, env_non_empty};
 use std::collections::BTreeSet;
 use std::fmt;
+use std::path::Path;
 use std::process::Command;
 
 /// Status of a single environment prerequisite.
@@ -275,7 +276,7 @@ fn evaluate(
             let wants_signing = config
                 .and_then(|c| c.macos.as_ref())
                 .is_some_and(|m| m.signing_identity.is_some())
-                || std::env::var_os("SHIP_MACOS_SIGNING_IDENTITY").is_some();
+                || env_non_empty("SHIP_MACOS_SIGNING_IDENTITY").is_some();
             if wants_signing {
                 reqs.push(tool_req(
                     probe,
@@ -302,17 +303,11 @@ fn evaluate(
             // Portable `.exe` needs only `cargo` + the MSVC target. NSIS and WiX
             // installers are auto-downloaded and cached by `cargo-packager` on
             // Windows hosts, so neither `makensis` nor `candle` is required on PATH.
-            let has_custom_sign = config
-                .and_then(|c| c.windows.as_ref())
-                .and_then(|w| w.sign_command.as_ref())
-                .is_some()
-                || std::env::var_os("SHIP_WINDOWS_SIGN_COMMAND").is_some();
-            let wants_signtool = !has_custom_sign
-                && (config.and_then(|c| c.windows.as_ref()).is_some_and(|w| {
-                    w.certificate_path.is_some() || w.certificate_thumbprint.is_some()
-                }) || std::env::var_os("SHIP_WINDOWS_CERTIFICATE_PATH").is_some()
-                    || std::env::var_os("SHIP_WINDOWS_CERTIFICATE_THUMBPRINT").is_some());
-            if wants_signtool {
+            let signing = crate::windows::resolve_signing(
+                config.and_then(|c| c.windows.as_ref()),
+                Path::new("."),
+            );
+            if signing.uses_signtool() {
                 reqs.push(tool_req(
                     probe,
                     "signtool",

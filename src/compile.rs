@@ -2,8 +2,7 @@
 
 use crate::config::{Platform, ShipConfig};
 use crate::error::ShipError;
-use crate::pipeline::PipelineEvent;
-use crate::process::{CancelToken, ProgressCallback, RunOutcome, run_streaming};
+use crate::process::{CancelToken, ProgressCallback, emit_output, emit_warning, run_checked};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -216,42 +215,20 @@ fn compile_single(
     progress: &Option<ProgressCallback>,
     cancel: Option<&CancelToken>,
 ) -> Result<PathBuf, ShipError> {
-    emit(progress, &format!("Compiling for {triple}"));
+    emit_output(progress, format!("Compiling for {triple}"));
 
     let args = cargo_build_args(config, triple, true);
     let mut cmd = Command::new("cargo");
     cmd.args(&args).current_dir(project_dir);
 
-    match run_streaming(
+    run_checked(
         &mut cmd,
+        &format!("cargo build for target {triple}"),
         progress,
         cancel,
-        None,
         Some(project_dir.to_path_buf()),
-    )? {
-        RunOutcome::Cancelled => return Err(ShipError::Cancelled),
-        RunOutcome::TimedOut => {
-            return Err(ShipError::Compile {
-                message: format!("cargo build timed out for target {triple}"),
-                exit_code: None,
-            });
-        }
-        RunOutcome::Exited(outcome) if !outcome.success => {
-            let detail = if outcome.stderr_tail.is_empty() {
-                format!("cargo build failed for target {triple}")
-            } else {
-                format!(
-                    "cargo build failed for target {triple}:\n{}",
-                    outcome.stderr_tail
-                )
-            };
-            return Err(ShipError::Compile {
-                message: detail,
-                exit_code: outcome.exit_code,
-            });
-        }
-        RunOutcome::Exited(_) => {}
-    }
+        |message, exit_code| ShipError::Compile { message, exit_code },
+    )?;
 
     let binary_path = expected_binary_path(config, triple, project_dir);
 
@@ -296,7 +273,7 @@ fn compile_universal(
     })?;
     let universal_path = universal_dir.join(config.effective_binary_name());
 
-    emit(progress, "Creating universal binary with lipo");
+    emit_output(progress, "Creating universal binary with lipo");
 
     let lipo_path = which::which("lipo").map_err(|_| ShipError::ToolNotFound {
         tool: "lipo".into(),
@@ -309,48 +286,19 @@ fn compile_universal(
         .arg(&arm64)
         .arg(&x86);
 
-    match run_streaming(&mut cmd, progress, cancel, None, None)? {
-        RunOutcome::Cancelled => return Err(ShipError::Cancelled),
-        RunOutcome::TimedOut => {
-            return Err(ShipError::Compile {
-                message: "lipo -create timed out".into(),
-                exit_code: None,
-            });
-        }
-        RunOutcome::Exited(outcome) if !outcome.success => {
-            return Err(ShipError::Compile {
-                message: if outcome.stderr_tail.is_empty() {
-                    "lipo -create failed".into()
-                } else {
-                    format!("lipo -create failed:\n{}", outcome.stderr_tail)
-                },
-                exit_code: outcome.exit_code,
-            });
-        }
-        RunOutcome::Exited(_) => {}
-    }
+    run_checked(
+        &mut cmd,
+        "lipo -create",
+        progress,
+        cancel,
+        None,
+        |message, exit_code| ShipError::Compile { message, exit_code },
+    )?;
 
     Ok(CompileOutput {
         binary_path: universal_path,
         target_triple: "universal-apple-darwin".to_string(),
     })
-}
-
-fn emit(progress: &Option<ProgressCallback>, msg: &str) {
-    if let Some(cb) = progress {
-        cb(PipelineEvent::Output {
-            line: msg.to_string(),
-            is_stderr: false,
-        });
-    }
-}
-
-fn emit_warning(progress: &Option<ProgressCallback>, msg: &str) {
-    if let Some(cb) = progress {
-        cb(PipelineEvent::Warning {
-            message: msg.to_string(),
-        });
-    }
 }
 
 /// Inspect `project_dir/Cargo.toml` (falling back to an enclosing workspace
@@ -369,7 +317,7 @@ fn warn_on_unoptimized_profile(
         return;
     };
     if let Some(warning) = profile_warning(&contents, profile) {
-        emit_warning(progress, &warning);
+        emit_warning(progress, warning);
     }
 }
 

@@ -16,10 +16,11 @@ use editpe::types::{FixedFileInfo, VersionU16, VersionU32};
 use editpe::{Image, VersionInfo, VersionStringTable};
 
 use crate::compile;
-use crate::config::{PortableExeConfig, ShipConfig, WindowsConfig};
+use crate::config::{
+    PortableExeConfig, ShipConfig, WindowsConfig, env_non_empty, resolve_project_path,
+};
 use crate::error::ShipError;
-use crate::pipeline::PipelineEvent;
-use crate::process::{CancelToken, ProgressCallback, RunOutcome, run_streaming};
+use crate::process::{CancelToken, ProgressCallback, emit_output, run_checked};
 
 /// Windows reserved DOS device basenames that cannot be used as file stems.
 const RESERVED_WINDOWS_NAMES: &[&str] = &[
@@ -277,9 +278,9 @@ pub fn package_portable_exe(
     let filename = portable_exe_filename(&config.package.name, config.effective_binary_name());
     let dest_path = out_dir.join(&filename);
 
-    emit(
+    emit_output(
         progress,
-        &format!("Staging portable executable at {}", dest_path.display()),
+        format!("Staging portable executable at {}", dest_path.display()),
     );
 
     fs::copy(binary_path, &dest_path).map_err(|e| ShipError::Io {
@@ -351,9 +352,9 @@ pub fn embed_pe_resources(
             .map_err(|e| ShipError::Bundle {
                 message: format!("failed to embed Windows icon {}: {e}", ico.display()),
             })?;
-        emit(
+        emit_output(
             progress,
-            &format!("Embedded Windows icon from {}", ico.display()),
+            format!("Embedded Windows icon from {}", ico.display()),
         );
         modified = true;
     }
@@ -373,9 +374,9 @@ pub fn embed_pe_resources(
                         resolved.display()
                     ),
                 })?;
-            emit(
+            emit_output(
                 progress,
-                &format!(
+                format!(
                     "Embedded custom Windows manifest from {}",
                     resolved.display()
                 ),
@@ -392,7 +393,7 @@ pub fn embed_pe_resources(
                     .map_err(|e| ShipError::Bundle {
                         message: format!("failed to embed default Windows manifest: {e}"),
                     })?;
-                emit(
+                emit_output(
                     progress,
                     "Embedded default PerMonitorV2 DPI-aware Windows manifest",
                 );
@@ -414,7 +415,7 @@ pub fn embed_pe_resources(
                 .map_err(|e| ShipError::Bundle {
                     message: format!("failed to embed Windows version info: {e}"),
                 })?;
-            emit(progress, "Embedded Windows VS_VERSION_INFO metadata");
+            emit_output(progress, "Embedded Windows VS_VERSION_INFO metadata");
             modified = true;
         }
     }
@@ -492,13 +493,6 @@ pub fn resolve_signing(
     windows: Option<&WindowsConfig>,
     project_dir: &Path,
 ) -> ResolvedWindowsSigning {
-    let env_non_empty = |key: &str| {
-        std::env::var(key)
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-    };
-
     let sign_command = env_non_empty("SHIP_WINDOWS_SIGN_COMMAND")
         .or_else(|| windows.and_then(|w| w.sign_command.clone()));
 
@@ -660,9 +654,9 @@ pub fn sign_artifact(
     }
 
     if let Some(ref custom) = signing.sign_command {
-        emit(
+        emit_output(
             progress,
-            &format!(
+            format!(
                 "Signing {} with custom sign command",
                 artifact_path.display()
             ),
@@ -681,7 +675,14 @@ pub fn sign_artifact(
                 cmd.arg(part);
             }
         }
-        return run_signing_command(&mut cmd, "custom sign command", progress, cancel);
+        return run_checked(
+            &mut cmd,
+            "custom sign command",
+            progress,
+            cancel,
+            None,
+            |message, _| ShipError::Sign { message },
+        );
     }
 
     let signtool = find_signtool().ok_or_else(|| ShipError::ToolNotFound {
@@ -698,53 +699,21 @@ pub fn sign_artifact(
     }
 
     let args = build_signtool_args(artifact_path, product_name, signing)?;
-    emit(
+    emit_output(
         progress,
-        &format!("Signing {} with signtool.exe", artifact_path.display()),
+        format!("Signing {} with signtool.exe", artifact_path.display()),
     );
 
     let mut cmd = Command::new(signtool);
     cmd.args(&args);
-    run_signing_command(&mut cmd, "signtool.exe", progress, cancel)
-}
-
-fn run_signing_command(
-    cmd: &mut Command,
-    label: &str,
-    progress: &Option<ProgressCallback>,
-    cancel: Option<&CancelToken>,
-) -> Result<(), ShipError> {
-    match run_streaming(cmd, progress, cancel, None, None)? {
-        RunOutcome::Cancelled => Err(ShipError::Cancelled),
-        RunOutcome::TimedOut => Err(ShipError::Sign {
-            message: format!("{label} timed out"),
-        }),
-        RunOutcome::Exited(outcome) if !outcome.success => Err(ShipError::Sign {
-            message: if outcome.stderr_tail.is_empty() {
-                format!("{label} failed with exit code {:?}", outcome.exit_code)
-            } else {
-                format!("{label} failed:\n{}", outcome.stderr_tail)
-            },
-        }),
-        RunOutcome::Exited(_) => Ok(()),
-    }
-}
-
-fn resolve_project_path(project_dir: &Path, path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        project_dir.join(path)
-    }
-}
-
-fn emit(progress: &Option<ProgressCallback>, msg: &str) {
-    if let Some(cb) = progress {
-        cb(PipelineEvent::Output {
-            line: msg.to_string(),
-            is_stderr: false,
-        });
-    }
+    run_checked(
+        &mut cmd,
+        "signtool.exe",
+        progress,
+        cancel,
+        None,
+        |message, _| ShipError::Sign { message },
+    )
 }
 
 #[cfg(test)]

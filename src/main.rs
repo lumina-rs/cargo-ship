@@ -1,5 +1,5 @@
 use cargo_ship::config::{Platform, ShipConfig};
-use cargo_ship::pipeline::{PipelineEvent, ShipPipeline};
+use cargo_ship::pipeline::{PipelineEvent, ShipPipeline, format_dry_run};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use std::process;
@@ -96,36 +96,12 @@ fn main() {
     }
 }
 
-fn detect_platform() -> Platform {
-    Platform::host()
-}
-
-fn parse_platform(s: &str) -> Result<Platform, String> {
-    match s.to_lowercase().as_str() {
-        "macos" | "mac" | "darwin" => Ok(Platform::Macos),
-        "windows" | "win" => Ok(Platform::Windows),
-        "linux" => Ok(Platform::Linux),
-        "web" | "wasm" => Ok(Platform::Web),
-        other => Err(format!("unknown platform: {other}")),
-    }
-}
-
 fn load_config(
     config_path: Option<PathBuf>,
     project_dir: &std::path::Path,
 ) -> Result<ShipConfig, Box<dyn std::error::Error>> {
     let path = config_path.unwrap_or_else(|| project_dir.join("Ship.toml"));
-
-    if !path.exists() {
-        return Err(format!(
-            "Ship.toml not found at {}. Run `cargo ship init` to create one.",
-            path.display()
-        )
-        .into());
-    }
-
-    let contents = std::fs::read_to_string(&path)?;
-    let config: ShipConfig = toml::from_str(&contents)?;
+    let config = ShipConfig::load(&path)?;
 
     // Print config validation warnings
     let warnings = cargo_ship::config::validate_config(&config);
@@ -145,10 +121,7 @@ fn cmd_build(
         Some(dir) => dir,
         None => std::env::current_dir()?,
     };
-    let platform = match platform {
-        Some(p) => parse_platform(&p)?,
-        None => detect_platform(),
-    };
+    let platform = Platform::resolve(platform.as_deref())?;
 
     let config = load_config(config_path, &project_dir)?;
 
@@ -170,13 +143,7 @@ fn cmd_build(
     println!();
     println!("Artifacts:");
     for output in &outputs {
-        let size_mb = output.size_bytes as f64 / 1_048_576.0;
-        println!(
-            "  {} ({}) — {:.1} MB",
-            output.path.display(),
-            output.format,
-            size_mb
-        );
+        println!("  {output}");
     }
 
     Ok(())
@@ -187,22 +154,13 @@ fn cmd_dry_run(
     config_path: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let project_dir = std::env::current_dir()?;
-    let platform = match platform {
-        Some(p) => parse_platform(&p)?,
-        None => detect_platform(),
-    };
+    let platform = Platform::resolve(platform.as_deref())?;
 
     let config = load_config(config_path, &project_dir)?;
-    let pipeline = ShipPipeline::new(config);
+    let pipeline = ShipPipeline::new(config).project_dir(&project_dir);
     let steps = pipeline.dry_run(platform);
 
-    println!("Pipeline steps for {}:", platform.as_str());
-    for step in &steps {
-        println!("  {} — {}", step.stage, step.description);
-        for hook in &step.hooks_after {
-            println!("    hook: {hook}");
-        }
-    }
+    println!("{}", format_dry_run(platform, &steps));
 
     Ok(())
 }
@@ -235,7 +193,7 @@ fn cmd_doctor(
 
     let reports = match platform {
         Some(p) => vec![cargo_ship::preflight::preflight(
-            parse_platform(&p)?,
+            p.parse()?,
             config.as_ref(),
         )],
         None => cargo_ship::preflight::preflight_all(config.as_ref()),

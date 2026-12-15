@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::config::{Platform, ShipConfig, validate_all_hook_paths, validate_config};
-use crate::pipeline::{PipelineEvent, ShipPipeline};
+use crate::pipeline::{PipelineEvent, ShipPipeline, format_dry_run};
 
 // ---------------------------------------------------------------------------
 // Parameter types
@@ -47,42 +47,6 @@ pub struct DryRunParams {
 pub struct ValidateParams {
     /// Absolute path to the project directory containing Ship.toml.
     pub project_dir: String,
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-fn resolve_platform(platform: Option<&str>) -> Result<Platform, String> {
-    match platform {
-        Some(s) => match s.to_lowercase().as_str() {
-            "macos" | "mac" | "darwin" => Ok(Platform::Macos),
-            "windows" | "win" => Ok(Platform::Windows),
-            "linux" => Ok(Platform::Linux),
-            "web" | "wasm" => Ok(Platform::Web),
-            other => Err(format!("unknown platform: {other}")),
-        },
-        None => Ok(detect_platform()),
-    }
-}
-
-fn detect_platform() -> Platform {
-    Platform::host()
-}
-
-fn load_config(project_dir: &std::path::Path) -> Result<ShipConfig, String> {
-    let path = project_dir.join("Ship.toml");
-    if !path.exists() {
-        return Err(format!(
-            "Ship.toml not found at {}. Use the `init` tool to create one.",
-            path.display()
-        ));
-    }
-    let contents =
-        std::fs::read_to_string(&path).map_err(|e| format!("failed to read Ship.toml: {e}"))?;
-    let config: ShipConfig =
-        toml::from_str(&contents).map_err(|e| format!("failed to parse Ship.toml: {e}"))?;
-    Ok(config)
 }
 
 // ---------------------------------------------------------------------------
@@ -140,12 +104,12 @@ impl CargoShipMcpServer {
     async fn build(&self, Parameters(params): Parameters<BuildParams>) -> String {
         let project_dir = PathBuf::from(&params.project_dir);
 
-        let platform = match resolve_platform(params.platform.as_deref()) {
+        let platform = match Platform::resolve(params.platform.as_deref()) {
             Ok(p) => p,
             Err(e) => return format!("Error: {e}"),
         };
 
-        let config = match load_config(&project_dir) {
+        let config = match ShipConfig::load_from_dir(&project_dir) {
             Ok(c) => c,
             Err(e) => return format!("Error: {e}"),
         };
@@ -178,13 +142,7 @@ impl CargoShipMcpServer {
                 lines.push(String::new());
                 lines.push("Artifacts:".to_string());
                 for output in &outputs {
-                    let size_mb = output.size_bytes as f64 / 1_048_576.0;
-                    lines.push(format!(
-                        "  {} ({}) — {:.1} MB",
-                        output.path.display(),
-                        output.format,
-                        size_mb
-                    ));
+                    lines.push(format!("  {output}"));
                 }
                 lines.join("\n")
             }
@@ -209,27 +167,20 @@ impl CargoShipMcpServer {
     async fn dry_run(&self, Parameters(params): Parameters<DryRunParams>) -> String {
         let project_dir = PathBuf::from(&params.project_dir);
 
-        let platform = match resolve_platform(params.platform.as_deref()) {
+        let platform = match Platform::resolve(params.platform.as_deref()) {
             Ok(p) => p,
             Err(e) => return format!("Error: {e}"),
         };
 
-        let config = match load_config(&project_dir) {
+        let config = match ShipConfig::load_from_dir(&project_dir) {
             Ok(c) => c,
             Err(e) => return format!("Error: {e}"),
         };
 
-        let pipeline = ShipPipeline::new(config);
+        let pipeline = ShipPipeline::new(config).project_dir(&project_dir);
         let steps = pipeline.dry_run(platform);
 
-        let mut lines = vec![format!("Pipeline steps for {}:", platform.as_str())];
-        for step in &steps {
-            lines.push(format!("  {} — {}", step.stage, step.description));
-            for hook in &step.hooks_after {
-                lines.push(format!("    hook: {hook}"));
-            }
-        }
-        lines.join("\n")
+        format_dry_run(platform, &steps)
     }
 
     /// Validate a project's Ship.toml configuration and hook paths.
@@ -239,7 +190,7 @@ impl CargoShipMcpServer {
     async fn validate(&self, Parameters(params): Parameters<ValidateParams>) -> String {
         let project_dir = PathBuf::from(&params.project_dir);
 
-        let config = match load_config(&project_dir) {
+        let config = match ShipConfig::load_from_dir(&project_dir) {
             Ok(c) => c,
             Err(e) => return format!("Error: {e}"),
         };

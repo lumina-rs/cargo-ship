@@ -3,8 +3,9 @@
 use crate::compile;
 use crate::config::{IconConfig, Platform};
 use crate::error::ShipError;
-use crate::pipeline::PipelineEvent;
-use crate::process::{CancelToken, ProgressCallback, RunOutcome, run_streaming};
+use crate::process::{
+    CancelToken, ProgressCallback, RunOutcome, emit_output, emit_warning, run_streaming,
+};
 use image::DynamicImage;
 use image::imageops::FilterType;
 use sha2::{Digest, Sha256};
@@ -72,11 +73,10 @@ pub fn generate_icons_with_cancel(
 
     // No icon source configured: warn and bundle without an application icon.
     let Some(source) = icon_config.source.as_ref() else {
-        if let Some(cb) = progress {
-            cb(PipelineEvent::Warning {
-                message: "No icon source configured — bundling without an application icon".into(),
-            });
-        }
+        emit_warning(
+            progress,
+            "No icon source configured — bundling without an application icon",
+        );
         return Ok(IconOutput {
             icon_paths: Vec::new(),
         });
@@ -100,12 +100,12 @@ pub fn generate_icons_with_cancel(
         // Cache hit — find existing icons
         let icons = find_cached_icons(&cache_dir, platform);
         if !icons.is_empty() {
-            emit(progress, "Icons cached, skipping generation");
+            emit_output(progress, "Icons cached, skipping generation");
             return Ok(IconOutput { icon_paths: icons });
         }
     }
 
-    emit(progress, "Generating icons from source PNG");
+    emit_output(progress, "Generating icons from source PNG");
 
     // Load source image
     let img = image::open(&source_path).map_err(|e| ShipError::Icon {
@@ -182,11 +182,11 @@ fn generate_macos_icons(
                 return Ok(vec![icns_path]);
             }
             RunOutcome::Exited(_) | RunOutcome::TimedOut => {
-                emit(progress, "iconutil failed, falling back to PNG icons");
+                emit_output(progress, "iconutil failed, falling back to PNG icons");
             }
         }
     } else {
-        emit(
+        emit_output(
             progress,
             "iconutil not found (not on macOS?), using PNG icons",
         );
@@ -342,19 +342,11 @@ fn hash_file(path: &Path) -> Result<String, ShipError> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn emit(progress: &Option<ProgressCallback>, msg: &str) {
-    if let Some(cb) = progress {
-        cb(PipelineEvent::Output {
-            line: msg.to_string(),
-            is_stderr: false,
-        });
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::pipeline::PipelineEvent;
     use std::sync::{Arc, Mutex};
 
     #[test]

@@ -1,10 +1,9 @@
 //! Bundler — maps ShipConfig to cargo-packager's Config and invokes packaging.
 
 use crate::compile;
-use crate::config::{Platform, ShipConfig};
+use crate::config::{Platform, ShipConfig, env_non_empty, resolve_project_path};
 use crate::error::ShipError;
-use crate::pipeline::PipelineEvent;
-use crate::process::ProgressCallback;
+use crate::process::{ProgressCallback, emit_output};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -316,7 +315,7 @@ pub fn build_packager_config(
     // Windows-specific config (signing, NSIS, WiX, and `.ico` installer wiring)
     if platform == Platform::Windows {
         let win = config.windows.clone().unwrap_or_default();
-        packager_config.windows = Some(build_windows_config(&win));
+        packager_config.windows = Some(build_windows_config(&win, project_dir));
         packager_config.nsis = Some(build_nsis_config(&win, icon_paths, project_dir)?);
         packager_config.wix = Some(build_wix_config(&win, project_dir));
     }
@@ -455,18 +454,13 @@ fn build_macos_config(config: &ShipConfig) -> cargo_packager::config::MacOsConfi
             .and_then(|p| p.to_str().map(String::from));
 
         // Signing identity: env var takes precedence
-        macos.signing_identity = std::env::var("SHIP_MACOS_SIGNING_IDENTITY")
-            .ok()
-            .or_else(|| cfg.signing_identity.clone());
+        macos.signing_identity =
+            env_non_empty("SHIP_MACOS_SIGNING_IDENTITY").or_else(|| cfg.signing_identity.clone());
 
         // Notarization credentials from env vars
-        let apple_id = std::env::var("SHIP_APPLE_ID")
-            .ok()
-            .or_else(|| cfg.apple_id.clone());
-        let team_id = std::env::var("SHIP_APPLE_TEAM_ID")
-            .ok()
-            .or_else(|| cfg.team_id.clone());
-        let password = std::env::var("SHIP_APPLE_PASSWORD").ok();
+        let apple_id = env_non_empty("SHIP_APPLE_ID").or_else(|| cfg.apple_id.clone());
+        let team_id = env_non_empty("SHIP_APPLE_TEAM_ID").or_else(|| cfg.team_id.clone());
+        let password = env_non_empty("SHIP_APPLE_PASSWORD");
 
         if let (Some(id), Some(pw), Some(team)) = (apple_id, password, team_id) {
             macos.notarization_credentials = Some(
@@ -482,41 +476,23 @@ fn build_macos_config(config: &ShipConfig) -> cargo_packager::config::MacOsConfi
     macos
 }
 
-fn env_non_empty(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
 fn resolve_optional_path(project_dir: &Path, path: Option<&PathBuf>) -> Option<PathBuf> {
-    path.map(|p| {
-        if p.is_absolute() {
-            p.clone()
-        } else {
-            project_dir.join(p)
-        }
-    })
+    path.map(|p| resolve_project_path(project_dir, p))
 }
 
 /// Build the Windows-specific cargo-packager config (with `SHIP_WINDOWS_*` env overrides).
 fn build_windows_config(
     win: &crate::config::WindowsConfig,
+    project_dir: &Path,
 ) -> cargo_packager::config::WindowsConfig {
+    let signing = crate::windows::resolve_signing(Some(win), project_dir);
     let mut cfg = cargo_packager::config::WindowsConfig::default();
-    cfg.digest_algorithm = win
-        .digest_algorithm
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| Some("sha256".into()));
-    cfg.certificate_thumbprint = env_non_empty("SHIP_WINDOWS_CERTIFICATE_THUMBPRINT")
-        .or_else(|| win.certificate_thumbprint.clone());
-    cfg.timestamp_url =
-        env_non_empty("SHIP_WINDOWS_TIMESTAMP_URL").or_else(|| win.timestamp_url.clone());
-    cfg.tsp = win.tsp;
+    cfg.digest_algorithm = Some(signing.digest_algorithm);
+    cfg.certificate_thumbprint = signing.certificate_thumbprint;
+    cfg.timestamp_url = signing.timestamp_url;
+    cfg.tsp = signing.tsp;
     cfg.allow_downgrades = win.allow_downgrades;
-    cfg.sign_command =
-        env_non_empty("SHIP_WINDOWS_SIGN_COMMAND").or_else(|| win.sign_command.clone());
+    cfg.sign_command = signing.sign_command;
     cfg
 }
 
@@ -843,7 +819,7 @@ pub fn bundle(
     };
 
     if run_packager {
-        emit(progress, "Building packager configuration");
+        emit_output(progress, "Building packager configuration");
 
         let mut packager_config = build_packager_config(
             config,
@@ -874,7 +850,7 @@ pub fn bundle(
             apply_appimage_apprun_fixup(&mut packager_config, &tools_dir)?;
         }
 
-        emit(progress, "Invoking cargo-packager");
+        emit_output(progress, "Invoking cargo-packager");
 
         let outputs = cargo_packager::package(&packager_config).map_err(|e| ShipError::Bundle {
             message: format!("{e}"),
@@ -891,16 +867,8 @@ pub fn bundle(
     Ok(BundleOutput { artifacts, formats })
 }
 
-fn emit(progress: &Option<ProgressCallback>, msg: &str) {
-    if let Some(cb) = progress {
-        cb(PipelineEvent::Output {
-            line: msg.to_string(),
-            is_stderr: false,
-        });
-    }
-}
-
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

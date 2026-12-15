@@ -14,8 +14,7 @@
 use crate::compile;
 use crate::config::{ShipConfig, WebConfig};
 use crate::error::ShipError;
-use crate::pipeline::PipelineEvent;
-use crate::process::{CancelToken, ProgressCallback, RunOutcome, run_streaming};
+use crate::process::{CancelToken, ProgressCallback, emit_output, emit_warning, run_checked};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
@@ -103,7 +102,7 @@ pub fn compile_web(
         {
             emit_warning(
                 progress,
-                &format!(
+                format!(
                     "Cargo.toml does not set [profile.{profile}] opt-level = \"z\" or \"s\" — \
                      WASM bundles may be larger than necessary"
                 ),
@@ -265,22 +264,14 @@ fn compile_with_trunk(
     let mut cmd = Command::new(trunk_path);
     cmd.args(&args).current_dir(project_dir);
 
-    match run_streaming(
+    run_checked(
         &mut cmd,
+        "trunk build",
         progress,
         cancel,
-        None,
         Some(project_dir.to_path_buf()),
-    )? {
-        RunOutcome::Cancelled => Err(ShipError::Cancelled),
-        RunOutcome::TimedOut => Err(ShipError::Web {
-            message: "trunk build timed out".into(),
-        }),
-        RunOutcome::Exited(outcome) if !outcome.success => Err(ShipError::Web {
-            message: format_failure("trunk build failed", &outcome.stderr_tail),
-        }),
-        RunOutcome::Exited(_) => Ok(()),
-    }
+        |message, _| ShipError::Web { message },
+    )
 }
 
 fn compile_manual(
@@ -290,37 +281,20 @@ fn compile_manual(
     progress: &Option<ProgressCallback>,
     cancel: Option<&CancelToken>,
 ) -> Result<(), ShipError> {
-    emit_output(progress, &format!("Compiling for {WASM_TARGET_TRIPLE}"));
+    emit_output(progress, format!("Compiling for {WASM_TARGET_TRIPLE}"));
 
     let cargo_args = compile::cargo_build_args(config, WASM_TARGET_TRIPLE, false);
     let mut cargo_cmd = Command::new("cargo");
     cargo_cmd.args(&cargo_args).current_dir(project_dir);
 
-    match run_streaming(
+    run_checked(
         &mut cargo_cmd,
+        &format!("cargo build for target {WASM_TARGET_TRIPLE}"),
         progress,
         cancel,
-        None,
         Some(project_dir.to_path_buf()),
-    )? {
-        RunOutcome::Cancelled => return Err(ShipError::Cancelled),
-        RunOutcome::TimedOut => {
-            return Err(ShipError::Compile {
-                message: format!("cargo build timed out for target {WASM_TARGET_TRIPLE}"),
-                exit_code: None,
-            });
-        }
-        RunOutcome::Exited(outcome) if !outcome.success => {
-            return Err(ShipError::Compile {
-                message: format_failure(
-                    &format!("cargo build failed for target {WASM_TARGET_TRIPLE}"),
-                    &outcome.stderr_tail,
-                ),
-                exit_code: outcome.exit_code,
-            });
-        }
-        RunOutcome::Exited(_) => {}
-    }
+        |message, exit_code| ShipError::Compile { message, exit_code },
+    )?;
 
     if let Some(tok) = cancel {
         tok.check()?;
@@ -357,26 +331,14 @@ fn compile_manual(
         .arg(out_dir)
         .arg(&wasm_path);
 
-    match run_streaming(
+    run_checked(
         &mut bindgen_cmd,
+        "wasm-bindgen",
         progress,
         cancel,
-        None,
         Some(out_dir.to_path_buf()),
-    )? {
-        RunOutcome::Cancelled => return Err(ShipError::Cancelled),
-        RunOutcome::TimedOut => {
-            return Err(ShipError::Web {
-                message: "wasm-bindgen timed out".into(),
-            });
-        }
-        RunOutcome::Exited(outcome) if !outcome.success => {
-            return Err(ShipError::Web {
-                message: format_failure("wasm-bindgen failed", &outcome.stderr_tail),
-            });
-        }
-        RunOutcome::Exited(_) => {}
-    }
+        |message, _| ShipError::Web { message },
+    )?;
 
     if let Some(tok) = cancel {
         tok.check()?;
@@ -404,20 +366,14 @@ fn compile_manual(
                     .arg(&bg_wasm)
                     .arg(&bg_wasm);
 
-                match run_streaming(&mut opt_cmd, progress, cancel, None, Some(bg_wasm.clone()))? {
-                    RunOutcome::Cancelled => return Err(ShipError::Cancelled),
-                    RunOutcome::TimedOut => {
-                        return Err(ShipError::Web {
-                            message: "wasm-opt timed out".into(),
-                        });
-                    }
-                    RunOutcome::Exited(outcome) if !outcome.success => {
-                        return Err(ShipError::Web {
-                            message: format_failure("wasm-opt failed", &outcome.stderr_tail),
-                        });
-                    }
-                    RunOutcome::Exited(_) => {}
-                }
+                run_checked(
+                    &mut opt_cmd,
+                    "wasm-opt",
+                    progress,
+                    cancel,
+                    Some(bg_wasm.clone()),
+                    |message, _| ShipError::Web { message },
+                )?;
             }
         } else {
             emit_warning(
@@ -478,14 +434,6 @@ fn absolutize(path: &Path) -> PathBuf {
         std::env::current_dir()
             .map(|cwd| cwd.join(path))
             .unwrap_or_else(|_| path.to_path_buf())
-    }
-}
-
-fn format_failure(prefix: &str, stderr_tail: &str) -> String {
-    if stderr_tail.is_empty() {
-        prefix.to_string()
-    } else {
-        format!("{prefix}:\n{stderr_tail}")
     }
 }
 
@@ -760,23 +708,6 @@ fn collect_relative_files_inner(
     }
 
     Ok(())
-}
-
-fn emit_output(progress: &Option<ProgressCallback>, msg: &str) {
-    if let Some(cb) = progress {
-        cb(PipelineEvent::Output {
-            line: msg.to_string(),
-            is_stderr: false,
-        });
-    }
-}
-
-fn emit_warning(progress: &Option<ProgressCallback>, msg: &str) {
-    if let Some(cb) = progress {
-        cb(PipelineEvent::Warning {
-            message: msg.to_string(),
-        });
-    }
 }
 
 #[cfg(test)]
