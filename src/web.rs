@@ -454,12 +454,9 @@ fn is_trunk_html(html: &str) -> bool {
 /// Returns `true` if `cargo_toml` configures `[profile.<profile>]` (following
 /// `inherits`) with `opt-level = "z"` or `opt-level = "s"`.
 fn has_wasm_size_profile(cargo_toml: &str, profile: &str) -> bool {
-    let Ok(doc) = cargo_toml.parse::<toml::Table>() else {
-        return false;
-    };
-    let opt_level =
-        compile::resolve_profile_value(&doc, profile, "opt-level").and_then(toml::Value::as_str);
-    matches!(opt_level, Some("z" | "s"))
+    cargo_toml
+        .parse::<toml::Table>()
+        .is_ok_and(|doc| compile::has_size_opt_level(&doc, profile))
 }
 
 /// Render a standards-compliant PWA `manifest.json` with proper JSON string escaping.

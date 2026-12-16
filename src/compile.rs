@@ -301,22 +301,29 @@ fn compile_universal(
     })
 }
 
+/// Return a non-fatal warning message if `project_dir`'s effective `Cargo.toml`
+/// release profile omits LTO, symbol stripping, or size optimization (`"z"`/`"s"`).
+/// Returns `None` for dev profiles, missing manifests, or already-lean profiles.
+pub fn release_profile_warning(project_dir: &Path, config: Option<&ShipConfig>) -> Option<String> {
+    let profile = match config {
+        Some(cfg) if cfg.build.is_dev_profile() => return None,
+        Some(cfg) => cfg.build.profile_name(),
+        None => "release",
+    };
+    let contents = read_effective_profile_manifest(project_dir, profile)?;
+    profile_warning(&contents, profile)
+}
+
 /// Inspect `project_dir/Cargo.toml` (falling back to an enclosing workspace
 /// root if the member manifest omits `[profile.<name>]`) and emit a non-fatal
-/// warning when LTO or symbol stripping is not enabled on non-`dev` profiles.
+/// warning when LTO, symbol stripping, or size optimization is not enabled on
+/// non-`dev` profiles.
 fn warn_on_unoptimized_profile(
     config: &ShipConfig,
     project_dir: &Path,
     progress: &Option<ProgressCallback>,
 ) {
-    if config.build.is_dev_profile() {
-        return;
-    }
-    let profile = config.build.profile_name();
-    let Some(contents) = read_effective_profile_manifest(project_dir, profile) else {
-        return;
-    };
-    if let Some(warning) = profile_warning(&contents, profile) {
+    if let Some(warning) = release_profile_warning(project_dir, Some(config)) {
         emit_warning(progress, warning);
     }
 }
@@ -366,8 +373,18 @@ pub(crate) fn resolve_profile_value<'a>(
     None
 }
 
+/// Returns `true` if `doc` configures `[profile.<profile>]` (following
+/// `inherits`) with `opt-level = "z"` or `opt-level = "s"`.
+pub(crate) fn has_size_opt_level(doc: &toml::Table, profile: &str) -> bool {
+    matches!(
+        resolve_profile_value(doc, profile, "opt-level").and_then(toml::Value::as_str),
+        Some("z" | "s")
+    )
+}
+
 /// Return a non-fatal warning message if `[profile.<profile>]` (following
-/// `inherits`) in `cargo_toml` does not enable LTO or symbol stripping.
+/// `inherits`) in `cargo_toml` does not enable LTO, symbol stripping, or
+/// size optimization (`opt-level = "z"` or `"s"`).
 fn profile_warning(cargo_toml: &str, profile: &str) -> Option<String> {
     let doc = cargo_toml.parse::<toml::Table>().ok()?;
 
@@ -383,20 +400,26 @@ fn profile_warning(cargo_toml: &str, profile: &str) -> Option<String> {
         _ => false,
     });
 
-    match (has_lto, has_strip) {
-        (true, true) => None,
-        (false, false) => Some(format!(
-            "Cargo.toml [profile.{profile}] does not enable LTO or symbol stripping \
-             (lto = \"fat\"/\"thin\", strip = \"symbols\") — binaries may be much larger than necessary"
-        )),
-        (false, true) => Some(format!(
-            "Cargo.toml [profile.{profile}] does not enable LTO \
-             (lto = \"fat\" or \"thin\") — binaries may be larger than necessary"
-        )),
-        (true, false) => Some(format!(
-            "Cargo.toml [profile.{profile}] does not strip symbols \
-             (strip = \"symbols\") — binaries may include multi-MB symbol tables"
-        )),
+    let has_size_opt = has_size_opt_level(&doc, profile);
+
+    let mut missing = Vec::new();
+    if !has_lto {
+        missing.push("LTO (lto = \"fat\"/\"thin\")");
+    }
+    if !has_strip {
+        missing.push("symbol stripping (strip = \"symbols\")");
+    }
+    if !has_size_opt {
+        missing.push("size optimization (opt-level = \"z\" or \"s\")");
+    }
+
+    if missing.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "Cargo.toml [profile.{profile}] does not enable {} — binaries may be much larger than necessary",
+            missing.join(", ")
+        ))
     }
 }
 
@@ -456,33 +479,37 @@ mod tests {
     }
 
     #[test]
-    fn release_profile_warning_detects_missing_lto_and_strip() {
+    fn release_profile_warning_detects_missing_lto_strip_and_opt_level() {
         let bare = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
         let msg = profile_warning(bare, "release").unwrap();
-        assert!(msg.contains("LTO") && msg.contains("strip"));
+        assert!(msg.contains("LTO") && msg.contains("strip") && msg.contains("opt-level"));
 
         let only_panic = "[package]\nname = \"demo\"\n[profile.release]\npanic = \"abort\"\n";
         let msg = profile_warning(only_panic, "release").unwrap();
-        assert!(msg.contains("LTO") && msg.contains("strip"));
+        assert!(msg.contains("LTO") && msg.contains("strip") && msg.contains("opt-level"));
 
-        let only_lto = "[package]\nname = \"demo\"\n[profile.release]\nlto = \"thin\"\n";
-        let msg = profile_warning(only_lto, "release").unwrap();
-        assert!(msg.contains("strip") && !msg.contains("LTO"));
+        let only_lto_and_opt =
+            "[package]\nname = \"demo\"\n[profile.release]\nlto = \"thin\"\nopt-level = \"z\"\n";
+        let msg = profile_warning(only_lto_and_opt, "release").unwrap();
+        assert!(msg.contains("strip") && !msg.contains("LTO") && !msg.contains("opt-level"));
 
-        let only_strip = "[package]\nname = \"demo\"\n[profile.release]\nstrip = true\n";
-        let msg = profile_warning(only_strip, "release").unwrap();
-        assert!(msg.contains("LTO") && !msg.contains("strip"));
+        let only_strip_and_opt =
+            "[package]\nname = \"demo\"\n[profile.release]\nstrip = true\nopt-level = \"s\"\n";
+        let msg = profile_warning(only_strip_and_opt, "release").unwrap();
+        assert!(msg.contains("LTO") && !msg.contains("strip") && !msg.contains("opt-level"));
 
-        let lto_off =
-            "[package]\nname = \"demo\"\n[profile.release]\nlto = \"off\"\nstrip = \"none\"\n";
+        let only_lto_and_strip =
+            "[package]\nname = \"demo\"\n[profile.release]\nlto = \"fat\"\nstrip = \"symbols\"\n";
+        let msg = profile_warning(only_lto_and_strip, "release").unwrap();
+        assert!(msg.contains("opt-level") && !msg.contains("LTO") && !msg.contains("strip"));
+
+        let lto_off = "[package]\nname = \"demo\"\n[profile.release]\nlto = \"off\"\nstrip = \"none\"\nopt-level = 3\n";
         assert!(profile_warning(lto_off, "release").is_some());
 
-        let complete_strings =
-            "[package]\nname = \"demo\"\n[profile.release]\nlto = \"fat\"\nstrip = \"symbols\"\n";
+        let complete_strings = "[package]\nname = \"demo\"\n[profile.release]\nlto = \"fat\"\nstrip = \"symbols\"\nopt-level = \"z\"\n";
         assert!(profile_warning(complete_strings, "release").is_none());
 
-        let complete_bools =
-            "[package]\nname = \"demo\"\n[profile.release]\nlto = true\nstrip = true\n";
+        let complete_bools = "[package]\nname = \"demo\"\n[profile.release]\nlto = true\nstrip = true\nopt-level = \"s\"\n";
         assert!(profile_warning(complete_bools, "release").is_none());
     }
 
@@ -523,7 +550,7 @@ inherits = "release"
         let ws = tempfile::tempdir().unwrap();
         std::fs::write(
             ws.path().join("Cargo.toml"),
-            "[workspace]\nmembers = [\"app\"]\n[profile.release]\nlto = \"fat\"\nstrip = \"symbols\"\n",
+            "[workspace]\nmembers = [\"app\"]\n[profile.release]\nlto = \"fat\"\nstrip = \"symbols\"\nopt-level = \"z\"\n",
         )
         .unwrap();
         let app_dir = ws.path().join("app");

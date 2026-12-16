@@ -203,5 +203,11 @@ fn cmd_doctor(
         print!("{report}");
     }
 
+    if let Some(warning) =
+        cargo_ship::compile::release_profile_warning(&project_dir, config.as_ref())
+    {
+        eprintln!("warning: {warning}");
+    }
+
     Ok(())
 }
