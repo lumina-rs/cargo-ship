@@ -27,6 +27,18 @@ jobs:
       - run: cargo clippy --all-features -- -D warnings
       - run: cargo test --all-features
 
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.88
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo check --no-default-features
+      - run: cargo check
+      - run: cargo check --all-features
+
   security:
     runs-on: ubuntu-latest
     steps:
