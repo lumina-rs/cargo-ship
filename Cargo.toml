@@ -2,6 +2,7 @@
 name = "cargo-ship-cli"
 version = "0.1.0"
 edition = "2024"
+default-run = "cargo-ship"
 description = "Build, bundle, sign, and distribute Rust applications for every platform"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/lumina-rs/cargo-ship"
@@ -24,6 +25,7 @@ all-features = true
 [[bin]]
 name = "cargo-ship"
 path = "src/main.rs"
+required-features = ["cli"]
 
 [lib]
 name = "cargo_ship"
@@ -36,12 +38,12 @@ path = "src/lib.rs"
 # NSIS/WiX) work without requiring system OpenSSL.
 cargo-packager = { version = "0.11", default-features = false, features = ["rustls-tls"] }
 
-# CLI
-clap = { version = "4", features = ["derive"] }
+# CLI (enabled by default; disable default features when embedding cargo_ship as a library)
+clap = { version = "4", features = ["derive"], optional = true }
 
-# Configuration
+# Configuration (0.9 aligns with cargo-packager 0.11 and avoids duplicate toml trees)
 serde = { version = "1", features = ["derive"] }
-toml = "0.8"
+toml = "0.9"
 
 # Icon generation (PNG resizing, ICO writing)
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
@@ -49,28 +51,31 @@ image = { version = "0.25", default-features = false, features = ["png", "ico"] 
 # Windows PE resource embedding (portable .exe icon, manifest, version info)
 editpe = { version = "0.2", default-features = false, features = ["std"] }
 
-# Logging
-env_logger = "0.11"
-log = "0.4"
+# Logging for the CLI binary (`default-features = false` drops regex + jiff)
+env_logger = { version = "0.11", default-features = false, features = ["auto-color"], optional = true }
 
 # Process execution (lipo, iconutil, cargo)
-which = "7"
+which = "8"
 
 # Error handling
 thiserror = "2"
 
-# Checksums for icon caching
+# Checksums for icon caching (0.10 aligns with cargo-packager 0.11 and avoids duplicate sha2/digest trees)
 sha2 = "0.10"
 hex = "0.4"
 
 # MCP server (optional)
-rmcp = { version = "1.1", features = ["server", "macros", "transport-io"], optional = true }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "io-util", "sync"], optional = true }
+# `default-features = false` drops chrono (unmaintained RUSTSEC-2026-0543),
+# base64, and skill-digest (duplicate sha2 0.11).
+rmcp = { version = "3.15", default-features = false, features = ["server", "macros", "transport-io"], optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "io-util"], optional = true }
 schemars = { version = "1", optional = true }
 tracing = { version = "0.1", optional = true }
-tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"], optional = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "tracing-log"], optional = true }
 
 [features]
+default = ["cli"]
+cli = ["dep:clap", "dep:env_logger"]
 mcp = ["dep:rmcp", "dep:tokio", "dep:schemars", "dep:tracing", "dep:tracing-subscriber"]
 
 [lints.rust]
@@ -104,6 +109,4 @@ ar = "0.9"
 flate2 = "1"
 tar = "0.4"
 tempfile = "3"
-assert_cmd = "2"
-predicates = "3"
 proptest = "1"

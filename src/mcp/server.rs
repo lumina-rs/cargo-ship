@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{ServerCapabilities, ServerInfo};
+use rmcp::model::{ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -218,13 +218,13 @@ impl CargoShipMcpServer {
     }
 }
 
-// `router = self.tool_router`: as of rmcp 1.8 the attribute otherwise defaults
-// to `Self::tool_router()`, rebuilding the router on every call and leaving the
+// `router = self.tool_router`: otherwise the macro defaults to
+// `Self::tool_router()`, rebuilding the router on every call and leaving the
 // field we build in `new()` unread.
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for CargoShipMcpServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
             "MCP server for cargo-ship, a Rust application packaging tool. \
              Tools: init (create Ship.toml), build (full pipeline), \
              dry_run (preview steps), validate (check config).",

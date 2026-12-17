@@ -22,10 +22,6 @@ yanked = "warn"
 # feature (not `aes-crypto`). Remove these, and their twins in .cargo/audit.toml,
 # with the cargo-packager release that moves to zip 9; cargo deny warns once an
 # ignored advisory no longer matches.
-#
-# rmcp 1.8.0's RUSTSEC-2026-0462 affects only the Streamable HTTP client
-# transports; cargo-ship's optional `mcp` feature enables only `server`,
-# `macros`, and `transport-io` (stdio server, no HTTP client).
 ignore = [
     "RUSTSEC-2026-0367", # zip: extraction keeps SUID/SGID bits
     "RUSTSEC-2026-0368", # zip: extract creates symlinks that leave the destination
@@ -33,19 +29,18 @@ ignore = [
     "RUSTSEC-2026-0429", # zip: ZipArchive::extract aborts on oversized symlink entry
     "RUSTSEC-2026-0545", # zip: WinZip AES auth code check (aes-crypto feature not enabled)
     "RUSTSEC-2026-0548", # zip: ZipStreamReader local-header mismatch (ZipStreamReader unused)
-    "RUSTSEC-2026-0462", # rmcp: Streamable HTTP client response buffering (stdio server only)
 ]
 
 [licenses]
 allow = [
     "MIT",
     "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
     "Zlib",
     "Unicode-3.0",
-    "Unicode-DFS-2016",
     # option-ext, reached through cargo-packager → dirs → dirs-sys. MPL-2.0 is
     # file-level copyleft: linking an unmodified crate carries no obligation
     # beyond keeping its own source available.

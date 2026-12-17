@@ -1,4 +1,4 @@
-# The zip and rmcp advisories deny.toml ignores, for the reasons given there.
+# The zip advisories deny.toml ignores, for the reasons given there.
 [advisories]
 ignore = [
     "RUSTSEC-2026-0367",
@@ -7,5 +7,4 @@ ignore = [
     "RUSTSEC-2026-0429",
     "RUSTSEC-2026-0545",
     "RUSTSEC-2026-0548",
-    "RUSTSEC-2026-0462",
 ]
