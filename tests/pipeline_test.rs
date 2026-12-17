@@ -1,3 +1,5 @@
+//! Integration tests for the `cargo-ship` build and bundling pipeline.
+
 use cargo_ship::config::{Platform, ShipConfig};
 use cargo_ship::pipeline::ShipPipeline;
 

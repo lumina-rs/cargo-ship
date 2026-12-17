@@ -1,3 +1,5 @@
+//! CLI entrypoint for `cargo-ship`.
+
 use cargo_ship::config::{Platform, ShipConfig};
 use cargo_ship::pipeline::{PipelineEvent, ShipPipeline, format_dry_run};
 use clap::{Parser, Subcommand};

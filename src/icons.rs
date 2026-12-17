@@ -363,8 +363,10 @@ mod tests {
 
     #[test]
     fn explicit_missing_icon_source_still_errors() {
-        let mut cfg = IconConfig::default();
-        cfg.source = Some(PathBuf::from("assets/does-not-exist.png"));
+        let cfg = IconConfig {
+            source: Some(PathBuf::from("assets/does-not-exist.png")),
+            ..Default::default()
+        };
         let err = generate_icons(&cfg, Platform::Linux, Path::new("."), &None, None).unwrap_err();
         assert!(matches!(err, ShipError::Icon { .. }));
     }

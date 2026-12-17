@@ -18,8 +18,6 @@
 //!
 //! [`cargo-packager`]: https://github.com/crabnebula-dev/cargo-packager
 
-#![warn(missing_docs)]
-
 pub(crate) mod bundler;
 pub(crate) mod compile;
 pub mod config;
