@@ -1,5 +1,3 @@
-# cargo-ship
-
 ![cargo-ship — from cargo build to installed application](https://raw.githubusercontent.com/lumina-rs/cargo-ship/main/.github/splash.png)
 
 **Every platform. One command.**
