@@ -12,8 +12,11 @@ use std::fmt;
 use std::path::Path;
 use std::process::Command;
 
+pub use crate::compile::release_profile_warning;
+
 /// Status of a single environment prerequisite.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RequirementStatus {
     /// Prerequisite is present and ready.
     Satisfied,
@@ -25,6 +28,7 @@ pub enum RequirementStatus {
 
 /// One environment check performed by [`preflight`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Requirement {
     /// Short name of the tool, OS, or target (e.g. `"macOS"`, `"lipo"`, `"wasm32-unknown-unknown"`).
     pub name: String,
@@ -38,6 +42,7 @@ pub struct Requirement {
 
 /// Result of checking whether the current host can build for a target platform.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PreflightReport {
     /// Target platform that was checked.
     pub platform: Platform,
@@ -247,133 +252,10 @@ fn evaluate(
     // 4. Platform-specific tools.
     let formats = requested_formats(platform, config);
     match platform {
-        Platform::Macos => {
-            if universal {
-                reqs.push(tool_req(
-                    probe,
-                    "lipo",
-                    true,
-                    "Merges arm64 and x86_64 binaries into a universal binary",
-                    "xcode-select --install",
-                ));
-            }
-            reqs.push(tool_req(
-                probe,
-                "iconutil",
-                false,
-                "Converts generated PNG iconsets to .icns (falls back to PNGs)",
-                "xcode-select --install",
-            ));
-            if formats.is_empty() || formats.iter().any(|f| f.eq_ignore_ascii_case("dmg")) {
-                reqs.push(tool_req(
-                    probe,
-                    "hdiutil",
-                    true,
-                    "Creates macOS .dmg disk images",
-                    "Included with macOS",
-                ));
-            }
-            let wants_signing = config
-                .and_then(|c| c.macos.as_ref())
-                .is_some_and(|m| m.signing_identity.is_some())
-                || env_non_empty("SHIP_MACOS_SIGNING_IDENTITY").is_some();
-            if wants_signing {
-                reqs.push(tool_req(
-                    probe,
-                    "codesign",
-                    true,
-                    "Signs the macOS application bundle",
-                    "xcode-select --install",
-                ));
-            }
-        }
-        Platform::Linux => {
-            // `.deb` is built in pure Rust by cargo-packager — no external tools required.
-            if formats.iter().any(|f| f.eq_ignore_ascii_case("pacman")) {
-                reqs.push(tool_req(
-                    probe,
-                    "makepkg",
-                    true,
-                    "Builds Arch Linux pacman packages",
-                    "Install base-devel (Arch Linux)",
-                ));
-            }
-        }
-        Platform::Windows => {
-            // Portable `.exe` needs only `cargo` + the MSVC target. NSIS and WiX
-            // installers are auto-downloaded and cached by `cargo-packager` on
-            // Windows hosts, so neither `makensis` nor `candle` is required on PATH.
-            let signing = crate::windows::resolve_signing(
-                config.and_then(|c| c.windows.as_ref()),
-                Path::new("."),
-            );
-            if signing.uses_signtool() {
-                reqs.push(tool_req(
-                    probe,
-                    "signtool",
-                    true,
-                    "Signs Windows executables and installers",
-                    "Install the Windows 10/11 SDK or set [windows].sign-command",
-                ));
-            }
-        }
-        Platform::Web => {
-            let use_trunk = config
-                .and_then(|c| c.web.as_ref())
-                .and_then(|w| w.use_trunk);
-            match use_trunk {
-                Some(true) => {
-                    reqs.push(tool_req(
-                        probe,
-                        "trunk",
-                        true,
-                        "Builds and bundles the WASM web application",
-                        "cargo install trunk",
-                    ));
-                }
-                Some(false) => {
-                    reqs.push(tool_req(
-                        probe,
-                        "wasm-bindgen",
-                        true,
-                        "Generates JS bindings for the compiled WASM module",
-                        "cargo install wasm-bindgen-cli",
-                    ));
-                }
-                None => {
-                    let has_trunk = (probe.has_tool)("trunk");
-                    let has_bindgen = (probe.has_tool)("wasm-bindgen");
-                    reqs.push(Requirement {
-                        name: if has_bindgen && !has_trunk {
-                            "wasm-bindgen".into()
-                        } else {
-                            "trunk".into()
-                        },
-                        status: if has_trunk || has_bindgen {
-                            RequirementStatus::Satisfied
-                        } else {
-                            RequirementStatus::Missing
-                        },
-                        purpose: "Bundles the WASM web application (trunk or wasm-bindgen)".into(),
-                        hint: (!(has_trunk || has_bindgen)).then(|| "cargo install trunk".into()),
-                    });
-                }
-            }
-
-            let optimize = config
-                .and_then(|c| c.web.as_ref())
-                .map(|w| w.optimize)
-                .unwrap_or(true);
-            if optimize {
-                reqs.push(tool_req(
-                    probe,
-                    "wasm-opt",
-                    false,
-                    "Optimizes WASM binary size (-Oz)",
-                    "Install binaryen (brew install binaryen / apt install binaryen)",
-                ));
-            }
-        }
+        Platform::Macos => check_macos_tools(probe, config, universal, &formats, &mut reqs),
+        Platform::Linux => check_linux_tools(probe, &formats, &mut reqs),
+        Platform::Windows => check_windows_tools(probe, config, &mut reqs),
+        Platform::Web => check_web_tools(probe, config, &mut reqs),
     }
 
     let buildable = reqs.iter().all(|r| r.status != RequirementStatus::Missing);
@@ -382,6 +264,149 @@ fn evaluate(
         platform,
         buildable,
         requirements: reqs,
+    }
+}
+
+fn check_macos_tools(
+    probe: &HostProbe<'_>,
+    config: Option<&ShipConfig>,
+    universal: bool,
+    formats: &[String],
+    reqs: &mut Vec<Requirement>,
+) {
+    if universal {
+        reqs.push(tool_req(
+            probe,
+            "lipo",
+            true,
+            "Merges arm64 and x86_64 binaries into a universal binary",
+            "xcode-select --install",
+        ));
+    }
+    reqs.push(tool_req(
+        probe,
+        "iconutil",
+        false,
+        "Converts generated PNG iconsets to .icns (falls back to PNGs)",
+        "xcode-select --install",
+    ));
+    if formats.is_empty() || formats.iter().any(|f| f.eq_ignore_ascii_case("dmg")) {
+        reqs.push(tool_req(
+            probe,
+            "hdiutil",
+            true,
+            "Creates macOS .dmg disk images",
+            "Included with macOS",
+        ));
+    }
+    let wants_signing = config
+        .and_then(|c| c.macos.as_ref())
+        .is_some_and(|m| m.signing_identity.is_some())
+        || env_non_empty("SHIP_MACOS_SIGNING_IDENTITY").is_some();
+    if wants_signing {
+        reqs.push(tool_req(
+            probe,
+            "codesign",
+            true,
+            "Signs the macOS application bundle",
+            "xcode-select --install",
+        ));
+    }
+}
+
+fn check_linux_tools(probe: &HostProbe<'_>, formats: &[String], reqs: &mut Vec<Requirement>) {
+    // `.deb` is built in pure Rust by cargo-packager — no external tools required.
+    if formats.iter().any(|f| f.eq_ignore_ascii_case("pacman")) {
+        reqs.push(tool_req(
+            probe,
+            "makepkg",
+            true,
+            "Builds Arch Linux pacman packages",
+            "Install base-devel (Arch Linux)",
+        ));
+    }
+}
+
+fn check_windows_tools(
+    probe: &HostProbe<'_>,
+    config: Option<&ShipConfig>,
+    reqs: &mut Vec<Requirement>,
+) {
+    // Portable `.exe` needs only `cargo` + the MSVC target. NSIS and WiX
+    // installers are auto-downloaded and cached by `cargo-packager` on
+    // Windows hosts, so neither `makensis` nor `candle` is required on PATH.
+    let signing =
+        crate::windows::resolve_signing(config.and_then(|c| c.windows.as_ref()), Path::new("."));
+    if signing.uses_signtool() {
+        reqs.push(tool_req(
+            probe,
+            "signtool",
+            true,
+            "Signs Windows executables and installers",
+            "Install the Windows 10/11 SDK or set [windows].sign-command",
+        ));
+    }
+}
+
+fn check_web_tools(
+    probe: &HostProbe<'_>,
+    config: Option<&ShipConfig>,
+    reqs: &mut Vec<Requirement>,
+) {
+    let use_trunk = config
+        .and_then(|c| c.web.as_ref())
+        .and_then(|w| w.use_trunk);
+    match use_trunk {
+        Some(true) => {
+            reqs.push(tool_req(
+                probe,
+                "trunk",
+                true,
+                "Builds and bundles the WASM web application",
+                "cargo install trunk",
+            ));
+        }
+        Some(false) => {
+            reqs.push(tool_req(
+                probe,
+                "wasm-bindgen",
+                true,
+                "Generates JS bindings for the compiled WASM module",
+                "cargo install wasm-bindgen-cli",
+            ));
+        }
+        None => {
+            let has_trunk = (probe.has_tool)("trunk");
+            let has_bindgen = (probe.has_tool)("wasm-bindgen");
+            reqs.push(Requirement {
+                name: if has_bindgen && !has_trunk {
+                    "wasm-bindgen".into()
+                } else {
+                    "trunk".into()
+                },
+                status: if has_trunk || has_bindgen {
+                    RequirementStatus::Satisfied
+                } else {
+                    RequirementStatus::Missing
+                },
+                purpose: "Bundles the WASM web application (trunk or wasm-bindgen)".into(),
+                hint: (!(has_trunk || has_bindgen)).then(|| "cargo install trunk".into()),
+            });
+        }
+    }
+
+    let optimize = config
+        .and_then(|c| c.web.as_ref())
+        .map(|w| w.optimize)
+        .unwrap_or(true);
+    if optimize {
+        reqs.push(tool_req(
+            probe,
+            "wasm-opt",
+            false,
+            "Optimizes WASM binary size (-Oz)",
+            "Install binaryen (brew install binaryen / apt install binaryen)",
+        ));
     }
 }
 

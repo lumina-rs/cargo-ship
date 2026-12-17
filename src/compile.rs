@@ -170,18 +170,8 @@ pub(crate) fn expected_binary_path(
     dir.join(binary_filename(config.effective_binary_name(), triple))
 }
 
-/// Run the compilation stage.
-pub fn compile(
-    config: &ShipConfig,
-    platform: Platform,
-    project_dir: &Path,
-    progress: &Option<ProgressCallback>,
-) -> Result<CompileOutput, ShipError> {
-    compile_with_cancel(config, platform, project_dir, progress, None)
-}
-
 /// Run the compilation stage with optional cooperative cancellation.
-pub fn compile_with_cancel(
+pub(crate) fn compile(
     config: &ShipConfig,
     platform: Platform,
     project_dir: &Path,
@@ -467,7 +457,7 @@ mod tests {
             toml::from_str("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").unwrap();
         let token = CancelToken::new();
         token.cancel();
-        let err = compile_with_cancel(
+        let err = compile(
             &config,
             Platform::host(),
             Path::new("."),
@@ -699,5 +689,187 @@ all-features = true
                 .join("dist")
                 .join("demo")
         );
+    }
+
+    #[test]
+    fn compile_workspace_member_with_custom_profile_and_features() {
+        let dir = tempfile::tempdir().expect("create workspace temp dir");
+        let root = dir.path();
+
+        std::fs::create_dir_all(root.join("crates/app/src")).expect("create app src");
+        std::fs::create_dir_all(root.join("crates/broken/src")).expect("create broken src");
+
+        std::fs::write(
+            root.join("Cargo.toml"),
+            r#"[workspace]
+members = ["crates/app", "crates/broken"]
+resolver = "3"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+
+[profile.dist]
+inherits = "release"
+opt-level = "s"
+"#,
+        )
+        .expect("write workspace Cargo.toml");
+
+        std::fs::write(
+            root.join("crates/broken/Cargo.toml"),
+            "[package]\nname = \"broken\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("write broken Cargo.toml");
+        std::fs::write(
+            root.join("crates/broken/src/main.rs"),
+            "compile_error!(\"sibling workspace crate must not be compiled\");\n",
+        )
+        .expect("write broken main.rs");
+
+        std::fs::write(
+            root.join("crates/app/Cargo.toml"),
+            r#"[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "app-bin"
+path = "src/main.rs"
+
+[[bin]]
+name = "unused-helper"
+path = "src/helper.rs"
+
+[features]
+default = []
+shipped = []
+"#,
+        )
+        .expect("write app Cargo.toml");
+        std::fs::write(
+            root.join("crates/app/src/main.rs"),
+            r#"#[cfg(not(feature = "shipped"))]
+compile_error!("shipped feature must be enabled");
+
+fn main() {}
+"#,
+        )
+        .expect("write app main.rs");
+        std::fs::write(
+            root.join("crates/app/src/helper.rs"),
+            "compile_error!(\"unselected bin target must not be compiled\");\n",
+        )
+        .expect("write helper.rs");
+
+        let cfg: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "Workspace App"
+binary-name = "app-bin"
+version = "0.1.0"
+
+[build]
+package = "app"
+profile = "dist"
+features = ["shipped"]
+"#,
+        )
+        .expect("parse Ship.toml");
+
+        let out = compile(&cfg, Platform::host(), root, &None, None)
+            .expect("workspace compile with custom profile and features should succeed");
+        assert!(
+            out.binary_path.is_file(),
+            "expected compiled binary at {}",
+            out.binary_path.display()
+        );
+        assert!(
+            out.binary_path
+                .components()
+                .any(|c| c.as_os_str() == "dist"),
+            "binary should live under the custom `dist` profile directory: {}",
+            out.binary_path.display()
+        );
+    }
+
+    #[test]
+    fn compile_example_target_with_no_default_features() {
+        let dir = tempfile::tempdir().expect("create example temp dir");
+        let root = dir.path();
+
+        std::fs::create_dir_all(root.join("src")).expect("create src");
+        std::fs::create_dir_all(root.join("examples")).expect("create examples");
+
+        std::fs::write(
+            root.join("Cargo.toml"),
+            r#"[package]
+name = "demo-lib"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[features]
+default = ["bloat"]
+bloat = []
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+"#,
+        )
+        .expect("write Cargo.toml");
+        std::fs::write(root.join("src/lib.rs"), "pub fn answer() -> u32 { 42 }\n")
+            .expect("write lib.rs");
+        std::fs::write(
+            root.join("examples/showcase.rs"),
+            r#"#[cfg(feature = "bloat")]
+compile_error!("no-default-features must disable default feature");
+
+fn main() {
+    let _ = demo_lib::answer();
+}
+"#,
+        )
+        .expect("write showcase.rs");
+
+        let cfg: ShipConfig = toml::from_str(
+            r#"
+[package]
+name = "Showcase Demo"
+version = "0.1.0"
+identifier = "com.example.showcase"
+
+[build]
+example = "showcase"
+no-default-features = true
+"#,
+        )
+        .expect("parse Ship.toml");
+
+        let out = compile(&cfg, Platform::host(), root, &None, None)
+            .expect("example compile with no-default-features should succeed");
+        assert!(out.binary_path.is_file());
+        assert_eq!(
+            out.binary_path.parent().and_then(|p| p.file_name()),
+            Some(std::ffi::OsStr::new("examples"))
+        );
+
+        let packager_cfg = crate::bundler::build_packager_config(
+            &cfg,
+            Platform::host(),
+            &out.binary_path,
+            &[],
+            &out.target_triple,
+            root,
+        )
+        .expect("bundler config for example should build");
+        assert_eq!(
+            packager_cfg.binaries_dir,
+            out.binary_path.parent().map(std::path::Path::to_path_buf)
+        );
+        assert_eq!(packager_cfg.product_name, "Showcase Demo");
     }
 }

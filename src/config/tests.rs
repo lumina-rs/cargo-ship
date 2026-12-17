@@ -1,0 +1,610 @@
+use super::*;
+
+/// Minimal valid Ship.toml for testing.
+const MINIMAL_TOML: &str = r#"
+[package]
+name = "test-app"
+version = "0.1.0"
+"#;
+
+/// Full Ship.toml with all sections populated.
+const FULL_TOML: &str = r##"
+[package]
+name = "my-app"
+version = "1.2.3"
+identifier = "com.example.my-app"
+description = "A test application"
+authors = ["Alice", "Bob"]
+license = "MIT"
+homepage = "https://example.com"
+universal-binary = true
+formats = ["app", "dmg"]
+
+[icons]
+source = "assets/icon.png"
+
+[macos]
+minimum-system-version = "12.0"
+signing-identity = "Developer ID Application: Test (TEAM123)"
+entitlements = "assets/entitlements.plist"
+category = "public.app-category.developer-tools"
+apple-id = "test@example.com"
+team-id = "TEAM123"
+
+[windows]
+installer = "nsis"
+certificate-path = "certs/cert.pfx"
+timestamp-url = "http://timestamp.digicert.com"
+digest-algorithm = "sha256"
+
+[linux]
+formats = ["deb", "appimage"]
+dependencies = ["libgtk-3-0"]
+category = "Development"
+
+[web]
+use-trunk = true
+optimize = true
+display-mode = "standalone"
+theme-color = "#ffffff"
+service-worker = true
+
+[assets]
+files = ["data/**/*", "LICENSE"]
+
+[hooks]
+post-compile = ["scripts/version.sh"]
+pre-bundle = ["scripts/strip.sh"]
+post-bundle = ["scripts/validate.sh"]
+post-sign = ["scripts/dsym.sh"]
+post-package = ["scripts/notify.sh"]
+timeout = 600
+
+[hooks.macos]
+post-bundle = ["scripts/macos-fixup.sh"]
+"##;
+
+// -- Round-trip TOML parsing --
+
+#[test]
+fn parse_minimal_config() {
+    let config: ShipConfig = toml::from_str(MINIMAL_TOML).expect("parse minimal TOML");
+    assert_eq!(config.package.name, "test-app");
+    assert_eq!(config.package.version, "0.1.0");
+    assert!(config.macos.is_none());
+    assert!(config.windows.is_none());
+    assert!(config.linux.is_none());
+    assert!(config.web.is_none());
+    assert!(config.assets.is_none());
+}
+
+#[test]
+fn parse_full_config() {
+    let config: ShipConfig = toml::from_str(FULL_TOML).expect("parse full TOML");
+    assert_eq!(config.package.name, "my-app");
+    assert_eq!(config.package.version, "1.2.3");
+    assert_eq!(
+        config.package.identifier.as_deref(),
+        Some("com.example.my-app")
+    );
+    assert!(config.package.universal_binary);
+    assert_eq!(config.package.formats, vec!["app", "dmg"]);
+
+    let macos = config.macos.as_ref().expect("macos section");
+    assert_eq!(macos.minimum_system_version.as_deref(), Some("12.0"));
+    assert_eq!(
+        macos.category.as_deref(),
+        Some("public.app-category.developer-tools")
+    );
+
+    let linux = config.linux.as_ref().expect("linux section");
+    assert_eq!(linux.formats, vec!["deb", "appimage"]);
+    assert_eq!(linux.dependencies, vec!["libgtk-3-0"]);
+
+    let web = config.web.as_ref().expect("web section");
+    assert_eq!(web.use_trunk, Some(true));
+    assert!(web.optimize);
+    assert!(web.service_worker);
+}
+
+#[test]
+fn round_trip_serialization() {
+    let config: ShipConfig = toml::from_str(FULL_TOML).expect("parse");
+    let serialized = toml::to_string(&config).expect("serialize");
+    let reparsed: ShipConfig = toml::from_str(&serialized).expect("reparse");
+    assert_eq!(config.package.name, reparsed.package.name);
+    assert_eq!(config.package.version, reparsed.package.version);
+    assert_eq!(
+        config.package.universal_binary,
+        reparsed.package.universal_binary
+    );
+}
+
+// -- Default values --
+
+#[test]
+fn default_values_applied() {
+    let config: ShipConfig = toml::from_str(MINIMAL_TOML).expect("parse");
+    assert!(!config.package.universal_binary);
+    assert!(config.package.formats.is_empty());
+    assert!(config.package.authors.is_empty());
+    assert!(config.hooks.post_compile.is_empty());
+    assert_eq!(config.hooks.timeout, 300); // default hook timeout
+}
+
+#[test]
+fn custom_hook_timeout() {
+    let config: ShipConfig = toml::from_str(FULL_TOML).expect("parse");
+    assert_eq!(config.hooks.timeout, 600);
+}
+
+#[test]
+fn web_optimize_defaults_true() {
+    let toml_str = r#"
+[package]
+name = "test"
+version = "0.1.0"
+
+[web]
+"#;
+    let config: ShipConfig = toml::from_str(toml_str).expect("parse");
+    let web = config.web.expect("web section");
+    assert!(web.optimize);
+}
+
+// -- Hook resolution --
+
+#[test]
+fn hook_resolution_cross_platform() {
+    let config: ShipConfig = toml::from_str(FULL_TOML).expect("parse");
+    // Linux has no platform-specific overrides, so cross-platform hooks apply
+    let hooks = config.hooks.resolve(HookStage::PostBundle, Platform::Linux);
+    assert_eq!(hooks, &["scripts/validate.sh"]);
+}
+
+#[test]
+fn hook_resolution_platform_override() {
+    let config: ShipConfig = toml::from_str(FULL_TOML).expect("parse");
+    // macOS has a post-bundle override
+    let hooks = config.hooks.resolve(HookStage::PostBundle, Platform::Macos);
+    assert_eq!(hooks, &["scripts/macos-fixup.sh"]);
+}
+
+#[test]
+fn hook_resolution_platform_no_override_falls_through() {
+    let config: ShipConfig = toml::from_str(FULL_TOML).expect("parse");
+    // macOS has no post-compile override, so cross-platform applies
+    let hooks = config
+        .hooks
+        .resolve(HookStage::PostCompile, Platform::Macos);
+    assert_eq!(hooks, &["scripts/version.sh"]);
+}
+
+#[test]
+fn hook_resolution_empty_platform_section() {
+    let toml_str = r#"
+[package]
+name = "test"
+version = "0.1.0"
+
+[hooks]
+post-compile = ["global.sh"]
+
+[hooks.macos]
+"#;
+    let config: ShipConfig = toml::from_str(toml_str).expect("parse");
+    // Empty platform section should fall through to cross-platform
+    let hooks = config
+        .hooks
+        .resolve(HookStage::PostCompile, Platform::Macos);
+    assert_eq!(hooks, &["global.sh"]);
+}
+
+// -- Credential warnings (C2) --
+
+#[test]
+fn warns_on_credentials_in_config() {
+    let config: ShipConfig = toml::from_str(FULL_TOML).expect("parse");
+    let warnings = validate_config(&config);
+    // Should warn about signing_identity, apple_id, team_id, certificate_path
+    assert!(warnings.len() >= 4);
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.message.contains("SHIP_MACOS_SIGNING_IDENTITY"))
+    );
+    assert!(warnings.iter().any(|w| w.message.contains("SHIP_APPLE_ID")));
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.message.contains("SHIP_APPLE_TEAM_ID"))
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.message.contains("SHIP_WINDOWS_CERTIFICATE_PATH"))
+    );
+}
+
+#[test]
+fn no_warnings_for_clean_config() {
+    let config: ShipConfig = toml::from_str(MINIMAL_TOML).expect("parse");
+    let warnings = validate_config(&config);
+    assert!(warnings.is_empty());
+}
+
+// -- Hook path validation (H2) --
+
+#[test]
+fn validate_hook_path_rejects_absolute() {
+    let project_root = std::env::temp_dir();
+    let result = validate_hook_path(&project_root, "/usr/bin/evil");
+    assert!(result.is_err());
+    let err = result.unwrap_err().to_string();
+    assert!(err.contains("absolute path") || err.contains("hook"));
+}
+
+#[test]
+fn validate_hook_path_rejects_traversal() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let inner = dir.path().join("project");
+    std::fs::create_dir_all(&inner).expect("create project dir");
+
+    // Create a file outside the project
+    let outside = dir.path().join("evil.sh");
+    std::fs::write(&outside, "#!/bin/sh\necho pwned").expect("write");
+
+    let result = validate_hook_path(&inner, "../evil.sh");
+    assert!(result.is_err());
+}
+
+#[test]
+fn validate_hook_path_accepts_valid() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let scripts = dir.path().join("scripts");
+    std::fs::create_dir_all(&scripts).expect("create scripts dir");
+    let script = scripts.join("build.sh");
+    std::fs::write(&script, "#!/bin/sh\necho ok").expect("write script");
+
+    let result = validate_hook_path(dir.path(), "scripts/build.sh");
+    assert!(result.is_ok());
+}
+
+// -- Platform as_str --
+
+#[test]
+fn platform_as_str() {
+    assert_eq!(Platform::Macos.as_str(), "macos");
+    assert_eq!(Platform::Windows.as_str(), "windows");
+    assert_eq!(Platform::Linux.as_str(), "linux");
+    assert_eq!(Platform::Web.as_str(), "web");
+}
+
+#[test]
+fn platform_from_str_and_resolve() {
+    for (input, expected) in [
+        ("macos", Platform::Macos),
+        ("MAC", Platform::Macos),
+        ("darwin", Platform::Macos),
+        ("windows", Platform::Windows),
+        ("win", Platform::Windows),
+        ("linux", Platform::Linux),
+        ("web", Platform::Web),
+        ("wasm", Platform::Web),
+        ("  MacOS  ", Platform::Macos),
+    ] {
+        assert_eq!(input.parse::<Platform>().expect("parse platform"), expected);
+        assert_eq!(
+            Platform::resolve(Some(input)).expect("resolve platform"),
+            expected
+        );
+    }
+    assert_eq!(
+        Platform::resolve(None).expect("default host"),
+        Platform::host()
+    );
+    assert!("solaris".parse::<Platform>().is_err());
+}
+
+#[test]
+fn ship_config_load_reads_and_reports_errors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("Ship.toml");
+    let err = ShipConfig::load(&missing).unwrap_err();
+    assert!(err.to_string().contains("Ship.toml not found"));
+
+    std::fs::write(&missing, MINIMAL_TOML).expect("write Ship.toml");
+    let loaded = ShipConfig::load_from_dir(dir.path()).expect("load Ship.toml");
+    assert_eq!(loaded.package.name, "test-app");
+    assert_eq!(loaded.package.version, "0.1.0");
+
+    std::fs::write(&missing, "not valid = [toml").expect("write invalid");
+    let parse_err = ShipConfig::load(&missing).unwrap_err();
+    assert!(parse_err.to_string().contains("failed to parse"));
+}
+
+#[test]
+fn resolve_project_path_preserves_absolute_and_joins_relative() {
+    let project = Path::new("/workspace/app");
+    assert_eq!(
+        resolve_project_path(project, Path::new("certs/cert.pfx")),
+        PathBuf::from("/workspace/app/certs/cert.pfx")
+    );
+    let abs = std::env::temp_dir().join("cert.pfx");
+    assert_eq!(resolve_project_path(project, &abs), abs);
+}
+
+// -- HookEnv --
+
+#[test]
+fn hook_env_base_vars() {
+    let config: ShipConfig = toml::from_str(MINIMAL_TOML).expect("parse");
+    let env = HookEnv::new(&config, Platform::Macos, "release");
+    assert_eq!(env.vars.get("SHIP_PACKAGE_NAME").unwrap(), "test-app");
+    assert_eq!(env.vars.get("SHIP_BINARY_NAME").unwrap(), "test-app");
+    assert_eq!(env.vars.get("SHIP_VERSION").unwrap(), "0.1.0");
+    assert_eq!(env.vars.get("SHIP_PLATFORM").unwrap(), "macos");
+    assert_eq!(env.vars.get("SHIP_PROFILE").unwrap(), "release");
+}
+
+#[test]
+fn binary_name_separates_display_name_from_cargo_binary() {
+    let config: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Order History"
+binary-name = "order-history"
+version = "1.0.0"
+"#,
+    )
+    .expect("parse");
+    assert_eq!(config.package.name, "Order History");
+    assert_eq!(config.package.binary_name(), "order-history");
+
+    let env = HookEnv::new(&config, Platform::Linux, "release");
+    assert_eq!(env.vars.get("SHIP_PACKAGE_NAME").unwrap(), "Order History");
+    assert_eq!(env.vars.get("SHIP_BINARY_NAME").unwrap(), "order-history");
+}
+
+#[test]
+fn binary_name_defaults_to_package_name() {
+    let config: ShipConfig = toml::from_str(MINIMAL_TOML).expect("parse");
+    assert_eq!(config.package.binary_name, None);
+    assert_eq!(config.package.binary_name(), "test-app");
+}
+
+#[test]
+fn build_config_parses_all_fields_and_resolves_profile_dirs() {
+    let config: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Workspace App"
+binary-name = "ws-app"
+version = "0.1.0"
+
+[build]
+package = "ws-app-crate"
+profile = "dist"
+features = ["metal", "lumina/text"]
+no-default-features = true
+"#,
+    )
+    .expect("parse");
+
+    assert!(config.validate_build().is_ok());
+    assert_eq!(config.build.package(), Some("ws-app-crate"));
+    assert_eq!(config.build.example(), None);
+    assert_eq!(config.build.profile_name(), "dist");
+    assert_eq!(config.build.target_profile_dir(), "dist");
+    assert!(!config.build.is_dev_profile());
+    assert_eq!(config.build.features, vec!["metal", "lumina/text"]);
+    assert!(config.build.no_default_features);
+    assert!(!config.build.all_features);
+    assert_eq!(config.effective_binary_name(), "ws-app");
+}
+
+#[test]
+fn build_config_dev_profile_maps_to_debug_target_dir() {
+    let config: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[build]
+profile = "dev"
+"#,
+    )
+    .expect("parse");
+
+    assert!(config.validate_build().is_ok());
+    assert_eq!(config.build.profile_name(), "dev");
+    assert_eq!(config.build.target_profile_dir(), "debug");
+    assert!(config.build.is_dev_profile());
+}
+
+#[test]
+fn build_config_example_sets_effective_binary_name_and_hook_env() {
+    let config: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Music Visualizer"
+version = "0.1.0"
+
+[build]
+example = "music_visualizer"
+"#,
+    )
+    .expect("parse");
+
+    assert!(config.validate_build().is_ok());
+    assert_eq!(config.effective_binary_name(), "music_visualizer");
+
+    let env = HookEnv::new(&config, Platform::Macos, config.build.profile_name());
+    assert_eq!(
+        env.vars.get("SHIP_PACKAGE_NAME").unwrap(),
+        "Music Visualizer"
+    );
+    assert_eq!(
+        env.vars.get("SHIP_BINARY_NAME").unwrap(),
+        "music_visualizer"
+    );
+    assert_eq!(env.vars.get("SHIP_PROFILE").unwrap(), "release");
+}
+
+#[test]
+fn validate_build_rejects_conflicting_and_invalid_settings() {
+    let both_targets: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Music Visualizer"
+binary-name = "music-visualizer"
+version = "0.1.0"
+
+[build]
+example = "music_visualizer"
+"#,
+    )
+    .expect("parse");
+    assert!(
+        both_targets
+            .validate_build()
+            .unwrap_err()
+            .to_string()
+            .contains("cannot both be set")
+    );
+
+    let debug_profile: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[build]
+profile = "debug"
+"#,
+    )
+    .expect("parse");
+    assert!(
+        debug_profile
+            .validate_build()
+            .unwrap_err()
+            .to_string()
+            .contains("use \"dev\"")
+    );
+
+    let all_plus_features: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[build]
+all-features = true
+features = ["foo"]
+"#,
+    )
+    .expect("parse");
+    assert!(
+        all_plus_features
+            .validate_build()
+            .unwrap_err()
+            .to_string()
+            .contains("all-features")
+    );
+
+    let flag_injection: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[build]
+package = "--manifest-path=/etc/passwd"
+"#,
+    )
+    .expect("parse");
+    assert!(flag_injection.validate_build().is_err());
+
+    let bad_feature: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[build]
+features = ["--release"]
+"#,
+    )
+    .expect("parse");
+    assert!(bad_feature.validate_build().is_err());
+}
+
+#[test]
+fn hook_env_progressive_vars() {
+    let config: ShipConfig = toml::from_str(MINIMAL_TOML).expect("parse");
+    let env = HookEnv::new(&config, Platform::Linux, "debug")
+        .with_target_triple("x86_64-unknown-linux-gnu")
+        .with_binary_path(Path::new("/target/release/myapp"))
+        .with_bundle_path(Path::new("/output/MyApp.app"))
+        .with_package_path(Path::new("/output/MyApp.dmg"));
+    assert_eq!(
+        env.vars.get("SHIP_TARGET_TRIPLE").unwrap(),
+        "x86_64-unknown-linux-gnu"
+    );
+    assert_eq!(
+        env.vars.get("SHIP_BINARY_PATH").unwrap(),
+        "/target/release/myapp"
+    );
+    assert_eq!(
+        env.vars.get("SHIP_BUNDLE_PATH").unwrap(),
+        "/output/MyApp.app"
+    );
+    assert_eq!(
+        env.vars.get("SHIP_PACKAGE_PATH").unwrap(),
+        "/output/MyApp.dmg"
+    );
+}
+
+// -- Property-based tests (T3) --
+
+proptest::proptest! {
+    #[test]
+    fn arbitrary_toml_doesnt_panic(s in "\\PC*") {
+        // Parsing arbitrary strings should never panic
+        let _ = toml::from_str::<ShipConfig>(&s);
+    }
+
+    #[test]
+    fn valid_config_round_trips(
+        name in "[a-z][a-z0-9-]{0,20}",
+        version in "[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}",
+    ) {
+        let toml_str = format!(
+            "[package]\nname = \"{name}\"\nversion = \"{version}\"\n"
+        );
+        let config: ShipConfig = toml::from_str(&toml_str).expect("parse generated TOML");
+        assert_eq!(config.package.name, name);
+        assert_eq!(config.package.version, version);
+
+        let serialized = toml::to_string(&config).expect("serialize");
+        let reparsed: ShipConfig = toml::from_str(&serialized).expect("reparse");
+        assert_eq!(reparsed.package.name, name);
+        assert_eq!(reparsed.package.version, version);
+    }
+}
+
+#[test]
+fn programmatic_defaults_match_serde_defaults() {
+    assert!(LinuxConfig::default().desktop_entry);
+    assert!(WebConfig::default().optimize);
+    assert!(WindowsConfig::default().allow_downgrades);
+    assert!(PortableExeConfig::default().embed_icon);
+    assert!(PortableExeConfig::default().embed_manifest);
+    assert!(PortableExeConfig::default().embed_version_info);
+
+    let cfg = ShipConfig::new(PackageConfig::new("Demo", "1.0.0"));
+    assert_eq!(cfg.package.name, "Demo");
+    assert_eq!(cfg.package.version, "1.0.0");
+    assert_eq!(cfg.hooks.timeout, 300);
+}

@@ -20,17 +20,17 @@
 
 #![warn(missing_docs)]
 
-pub mod bundler;
-pub mod compile;
+pub(crate) mod bundler;
+pub(crate) mod compile;
 pub mod config;
 pub mod error;
-pub mod hooks;
-pub mod icons;
+pub(crate) mod hooks;
+pub(crate) mod icons;
 pub mod init;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod pipeline;
 pub mod preflight;
-pub mod process;
-pub mod web;
-pub mod windows;
+pub(crate) mod process;
+pub(crate) mod web;
+pub(crate) mod windows;

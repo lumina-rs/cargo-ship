@@ -19,23 +19,13 @@ pub struct IconOutput {
     pub icon_paths: Vec<PathBuf>,
 }
 
-/// Run the icon generation stage.
+/// Run the icon generation stage with optional cooperative cancellation.
 ///
 /// If pre-built .icns/.ico are specified in config, returns those directly.
-/// If no icon source is configured, emits [`PipelineEvent::Warning`] and
+/// If no icon source is configured, emits [`crate::pipeline::PipelineEvent::Warning`] and
 /// returns an empty [`IconOutput`] so projects can ship before icons exist.
 /// Otherwise generates icons from the source PNG.
-pub fn generate_icons(
-    icon_config: &IconConfig,
-    platform: Platform,
-    project_dir: &Path,
-    progress: &Option<ProgressCallback>,
-) -> Result<IconOutput, ShipError> {
-    generate_icons_with_cancel(icon_config, platform, project_dir, progress, None)
-}
-
-/// Run the icon generation stage with optional cooperative cancellation.
-pub fn generate_icons_with_cancel(
+pub(crate) fn generate_icons(
     icon_config: &IconConfig,
     platform: Platform,
     project_dir: &Path,
@@ -364,6 +354,7 @@ mod tests {
             Platform::Linux,
             Path::new("."),
             &progress,
+            None,
         )
         .expect("unset icon should not error");
         assert!(output.icon_paths.is_empty());
@@ -372,11 +363,9 @@ mod tests {
 
     #[test]
     fn explicit_missing_icon_source_still_errors() {
-        let cfg = IconConfig {
-            source: Some(PathBuf::from("assets/does-not-exist.png")),
-            ..IconConfig::default()
-        };
-        let err = generate_icons(&cfg, Platform::Linux, Path::new("."), &None).unwrap_err();
+        let mut cfg = IconConfig::default();
+        cfg.source = Some(PathBuf::from("assets/does-not-exist.png"));
+        let err = generate_icons(&cfg, Platform::Linux, Path::new("."), &None, None).unwrap_err();
         assert!(matches!(err, ShipError::Icon { .. }));
     }
 }

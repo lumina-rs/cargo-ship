@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 /// Top-level error type for cargo-ship operations.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ShipError {
     /// Failed to parse or validate configuration.
     #[error("config error: {message}")]

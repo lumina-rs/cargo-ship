@@ -8,31 +8,11 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-/// Execute all hooks for a given stage.
+/// Execute all hooks for a given stage with optional cooperative cancellation.
 ///
 /// Runs each command sequentially via `sh -c` (Unix) or `cmd /C` (Windows).
 /// Aborts on the first non-zero exit code.
-pub fn run_hooks(
-    hooks_config: &HooksConfig,
-    stage: HookStage,
-    platform: Platform,
-    env: &HookEnv,
-    project_dir: &Path,
-    progress: &Option<ProgressCallback>,
-) -> Result<(), ShipError> {
-    run_hooks_with_cancel(
-        hooks_config,
-        stage,
-        platform,
-        env,
-        project_dir,
-        progress,
-        None,
-    )
-}
-
-/// Execute all hooks for a given stage with optional cooperative cancellation.
-pub fn run_hooks_with_cancel(
+pub(crate) fn run_hooks(
     hooks_config: &HooksConfig,
     stage: HookStage,
     platform: Platform,
@@ -143,6 +123,7 @@ mod tests {
             &env,
             Path::new("."),
             &None,
+            None,
         );
         assert!(result.is_ok());
     }

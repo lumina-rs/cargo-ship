@@ -1,7 +1,7 @@
 //! Streaming subprocess execution and cooperative cancellation.
 //!
 //! All long-running external commands (`cargo build`, `lipo`, `iconutil`,
-//! pipeline hooks) run through [`run_streaming`] so their stdout/stderr reach
+//! pipeline hooks) run through `run_streaming` so their stdout/stderr reach
 //! [`PipelineEvent::Output`] live and respond promptly to a [`CancelToken`].
 
 use crate::error::ShipError;
