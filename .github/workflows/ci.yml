@@ -24,7 +24,7 @@ jobs:
       - run: cargo fmt --check
       # Clippy next: a lint failure then costs the cheap metadata pass
       # instead of a full test build.
-      - run: cargo clippy --all-features -- -D warnings
+      - run: cargo lint
       - run: cargo test --all-features
 
   msrv:
