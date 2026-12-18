@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-18
+
 ### Added
 - CI/CD release workflow generation via `cargo ship ci github` (`.github/workflows/release.yml`) and `cargo ship ci gitlab` (`.gitlab-ci.yml`), plus the `cargo_ship::ci` library API (`CiProvider`, `CiOptions`, `CiResult`, `infer_platforms`, `render_workflow`, `write_workflow`), tailored to project config (target platforms, macOS universal binary targets, Linux `APPIMAGE_EXTRACT_AND_RUN`, Web Trunk/`wasm-bindgen` tooling, artifact staging, `SHA256SUMS.txt`, and signing/notarization secret docs).
 - `Cargo.toml` `[package.metadata.ship]` (and `[workspace.metadata.ship]`) configuration support as an alternative to standalone `Ship.toml`, inheriting `[package]` metadata (including `{ workspace = true }` inheritance) and inferring `binary-name` when omitted (`ShipConfig::load_from_cargo_toml`, `ShipConfig::load_optional_from_dir`, and automatic fallback in `ShipConfig::load_from_dir` / `ShipConfig::load`).
