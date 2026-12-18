@@ -548,3 +548,60 @@ fn unknown_category_is_rejected() {
         "error should quote the offending value: {message}"
     );
 }
+
+#[test]
+fn deb_from_cargo_metadata_emits_desktop_mime_types_and_deep_links() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let root = dir.path();
+
+    std::fs::create_dir_all(root.join("src")).expect("create src");
+    std::fs::write(
+        root.join("Cargo.toml"),
+        r#"[package]
+name = "ship-meta-demo"
+version = "0.4.0"
+edition = "2024"
+description = "Loaded from Cargo.toml metadata"
+
+[workspace]
+
+[package.metadata.ship]
+identifier = "com.example.ship-meta-demo"
+
+[package.metadata.ship.linux]
+formats = ["deb"]
+category = "Utility"
+
+[[package.metadata.ship.file-associations]]
+extensions = ["md"]
+mime-type = "text/markdown"
+
+[[package.metadata.ship.deep-link-protocols]]
+schemes = ["ship-meta"]
+"#,
+    )
+    .expect("write Cargo.toml");
+    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+
+    let config = ShipConfig::load_from_dir(root).expect("load [package.metadata.ship]");
+    let outputs = ShipPipeline::new(config)
+        .project_dir(root)
+        .run(Platform::Linux)
+        .expect("pipeline should produce a .deb from Cargo.toml metadata");
+    assert_eq!(outputs.len(), 1);
+
+    let deb = Deb::read(&outputs[0].path);
+    let desktop = deb.text("usr/share/applications/ship-meta-demo.desktop");
+    assert!(
+        desktop.contains("StartupNotify=true"),
+        "missing StartupNotify:\n{desktop}"
+    );
+    assert!(
+        desktop.contains("Exec=ship-meta-demo %U"),
+        "missing %U exec arg:\n{desktop}"
+    );
+    assert!(
+        desktop.contains("MimeType=text/markdown;x-scheme-handler/ship-meta;"),
+        "missing MimeType line:\n{desktop}"
+    );
+}

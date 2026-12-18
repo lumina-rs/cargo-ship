@@ -11,7 +11,8 @@
 //! - **Universal binaries**: macOS `lipo` for arm64 + x86_64
 //! - **Icon generation**: optional single PNG → .icns, .ico, hicolor PNGs, PWA icons (cached by SHA-256)
 //! - **WASM/PWA**: web distribution via Trunk or `cargo build` + `wasm-bindgen` + optional `wasm-opt`, with `manifest.json` and optional `sw.js`
-//! - **Unified config**: `Ship.toml` mapping down to cargo-packager's Config
+//! - **Unified config**: `Ship.toml` or `[package.metadata.ship]` in `Cargo.toml` mapping down to cargo-packager's Config
+//! - **CI workflows**: `cargo ship ci github` / `gitlab` release workflow generation
 //!
 //! Both a CLI tool and a library — works as `cargo ship` on the command line,
 //! or as a library dependency for build tools like lumina-builder.
@@ -19,6 +20,7 @@
 //! [`cargo-packager`]: https://github.com/crabnebula-dev/cargo-packager
 
 pub(crate) mod bundler;
+pub mod ci;
 pub(crate) mod compile;
 pub mod config;
 pub mod error;

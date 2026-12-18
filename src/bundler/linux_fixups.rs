@@ -41,7 +41,7 @@ StartupNotify=true
 Terminal=false
 Type=Application
 {{#if mime_type}}
-MimeType={{mime_type}}
+MimeType={{mime_type}};
 {{/if}}
 "#;
 

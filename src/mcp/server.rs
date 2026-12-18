@@ -27,7 +27,7 @@ pub struct InitParams {
 /// Parameters for the `build` tool.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct BuildParams {
-    /// Absolute path to the project directory containing Cargo.toml and Ship.toml.
+    /// Absolute path to the project directory containing Cargo.toml (and Ship.toml or [package.metadata.ship]).
     pub project_dir: String,
     /// Target platform: "macos", "windows", "linux", or "web". Defaults to current OS.
     pub platform: Option<String>,
@@ -36,7 +36,7 @@ pub struct BuildParams {
 /// Parameters for the `dry_run` tool.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DryRunParams {
-    /// Absolute path to the project directory containing Ship.toml.
+    /// Absolute path to the project directory containing Ship.toml or Cargo.toml [package.metadata.ship].
     pub project_dir: String,
     /// Target platform: "macos", "windows", "linux", or "web". Defaults to current OS.
     pub platform: Option<String>,
@@ -45,7 +45,7 @@ pub struct DryRunParams {
 /// Parameters for the `validate` tool.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ValidateParams {
-    /// Absolute path to the project directory containing Ship.toml.
+    /// Absolute path to the project directory containing Ship.toml or Cargo.toml [package.metadata.ship].
     pub project_dir: String,
 }
 

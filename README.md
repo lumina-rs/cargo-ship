@@ -41,12 +41,12 @@ The bundling engine is [cargo-packager](https://github.com/crabnebula-dev/cargo-
 | Pipeline hooks (`post-compile`, `pre-bundle`, `post-bundle`, `post-sign`, `post-package`) | No | Yes |
 | Host capability preflight (`cargo ship doctor`) | No | Yes |
 | Streaming subprocess output & cooperative cancellation | No | Yes |
-| `Ship.toml` unified config (strict kebab-case keys) | No | Yes |
+| `Ship.toml` or `Cargo.toml` `[package.metadata.ship]` (strict kebab-case keys) | No | Yes |
 | Programmatic library API for build tools | Bundler only | Yes |
 | WASM / PWA target | No | Yes (Trunk or wasm-bindgen + PWA) |
 | Portable Windows `.exe` (icon, manifest, version info) | No | Yes (`editpe` + `signtool`) |
 | `.rpm`, Flatpak | No | Planned |
-| CI workflow template generation | No | Planned |
+| CI workflow template generation (`cargo ship ci github \| gitlab`) | No | Yes |
 
 If `cargo-packager` alone covers your needs, use it directly — it's excellent. `cargo-ship` wraps it to provide the full pipeline from source to distributable artifact.
 
@@ -194,9 +194,39 @@ optimize = true
 [assets]
 # Additional files to include in the bundle
 # files = ["assets/themes/*.theme.toml", "assets/fonts/"]
+
+[[file-associations]]
+extensions = ["myapp"]
+mime-type = "application/x-my-app"
+name = "My App Document"
+description = "My App project file"
+role = "editor"
+
+[[deep-link-protocols]]
+schemes = ["my-app"]
+name = "My App URL"
+role = "viewer"
 ```
 
 All keys are kebab-case and unknown keys are rejected (`deny_unknown_fields`), so typos fail loudly instead of being silently ignored.
+
+Alternatively, keep everything in `Cargo.toml` under `[package.metadata.ship]` (or `[workspace.metadata.ship]` in a virtual workspace). `Ship.toml` takes precedence if both exist; otherwise `cargo-ship` inherits `name`, `version`, `description`, `authors`, `license`, and `homepage` from `[package]` (including `{ workspace = true }` inheritance) and infers `binary-name` when the display `name` differs:
+
+```toml
+[package]
+name = "my-app"
+version = "0.1.0"
+description = "A desktop application"
+
+[package.metadata.ship]
+name = "My App"
+identifier = "com.example.my-app"
+formats = ["app", "dmg", "deb"]
+universal-binary = true
+
+[package.metadata.ship.linux]
+category = "Utility"
+```
 
 ## CLI Commands
 
@@ -208,6 +238,9 @@ cargo ship dry-run                             # Preview stages and hooks withou
 cargo ship build                               # Run the full pipeline for the host OS
 cargo ship build --platform linux              # Target an explicit platform
 cargo ship build -d path/to/crate -c Ship.toml # Explicit project dir / config path
+cargo ship ci github                           # Generate .github/workflows/release.yml
+cargo ship ci gitlab                           # Generate .gitlab-ci.yml
+cargo ship ci github --stdout                  # Preview workflow YAML without writing
 ```
 
 ## The Pipeline
@@ -281,9 +314,16 @@ for artifact in outputs {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-## CI Credentials
+## CI Release Workflows & Credentials
 
-Signing and notarization credentials should be supplied via environment variables rather than committed to `Ship.toml` (env vars override config values, and `validate_config` warns if signing fields are set in `Ship.toml`):
+Generate a complete multi-platform release workflow tailored to your `Ship.toml` or `[package.metadata.ship]`:
+
+```bash
+cargo ship ci github   # writes .github/workflows/release.yml
+cargo ship ci gitlab   # writes .gitlab-ci.yml
+```
+
+Signing and notarization credentials should be supplied via environment variables rather than committed to config (env vars override config values, and `validate_config` warns if signing fields are set in config):
 
 **macOS:**
 - `SHIP_MACOS_SIGNING_IDENTITY`
@@ -329,7 +369,8 @@ jobs:
 ```
 cargo-ship
     │
-    ├── src/config/        Ship.toml types, strict parsing, hook env & validation
+    ├── src/config/        Ship.toml & Cargo.toml metadata types, associations, hooks & validation
+    ├── src/ci/            GitHub Actions & GitLab CI release workflow generators
     ├── src/error.rs       Typed pipeline and configuration errors
     ├── src/process.rs     Streaming subprocess runner + CancelToken
     ├── src/preflight.rs   Host OS / rustup target / tool capability checks
@@ -341,7 +382,7 @@ cargo-ship
     ├── src/hooks.rs       Stage-transition hook executor
     ├── src/init.rs        Ship.toml scaffolding from Cargo.toml
     ├── src/pipeline/      ShipPipeline orchestrator, events, dry_run, outputs
-    ├── src/main.rs        CLI (`cargo ship build | dry-run | init | doctor`)
+    ├── src/main.rs        CLI (`cargo ship build | dry-run | init | doctor | ci`)
     ├── src/bin/cargo_ship_mcp.rs  Optional MCP server binary (`cargo-ship-mcp`, `--features mcp`)
     └── src/mcp/           MCP server implementation (`--features mcp`)
 ```

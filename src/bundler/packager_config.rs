@@ -5,7 +5,10 @@ use super::{
     split_windows_formats,
 };
 use crate::compile;
-use crate::config::{Platform, ShipConfig, env_non_empty, resolve_project_path};
+use crate::config::{
+    BundleTypeRole, DeepLinkProtocol, FileAssociation, Platform, ShipConfig, env_non_empty,
+    resolve_project_path,
+};
 use crate::error::ShipError;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
@@ -78,6 +81,9 @@ pub(crate) fn build_packager_config(
     packager_config.icons = if icons.is_empty() { None } else { Some(icons) };
     packager_config.resources = resources;
     packager_config.category = category_for(config, platform)?;
+    packager_config.file_associations =
+        build_file_associations(&config.file_associations, platform);
+    packager_config.deep_link_protocols = build_deep_link_protocols(&config.deep_link_protocols);
 
     if platform == Platform::Macos {
         packager_config.macos = Some(build_macos_config(config));
@@ -338,4 +344,67 @@ fn build_wix_config(
     wix.fips_compliant = cfg.fips_compliant;
 
     wix
+}
+
+fn map_bundle_type_role(role: BundleTypeRole) -> cargo_packager::config::BundleTypeRole {
+    match role {
+        BundleTypeRole::Editor => cargo_packager::config::BundleTypeRole::Editor,
+        BundleTypeRole::Viewer => cargo_packager::config::BundleTypeRole::Viewer,
+        BundleTypeRole::Shell => cargo_packager::config::BundleTypeRole::Shell,
+        BundleTypeRole::QlGenerator => cargo_packager::config::BundleTypeRole::QLGenerator,
+        BundleTypeRole::None => cargo_packager::config::BundleTypeRole::None,
+    }
+}
+
+fn build_file_associations(
+    associations: &[FileAssociation],
+    platform: Platform,
+) -> Option<Vec<cargo_packager::config::FileAssociation>> {
+    let mapped: Vec<_> = associations
+        .iter()
+        .filter(|assoc| {
+            // macOS `CFBundleDocumentTypes` indexes `extensions[0]` when `name` is unset,
+            // and Windows registry entries require extensions. Linux `.desktop` entries can
+            // still carry MIME-only associations (e.g. `inode/directory`).
+            platform == Platform::Linux || !assoc.extensions.is_empty()
+        })
+        .map(|assoc| {
+            let mut item = cargo_packager::config::FileAssociation::new(
+                assoc.extensions.iter().map(|e| e.trim()),
+            )
+            .role(map_bundle_type_role(assoc.role));
+            if let Some(ref mime) = assoc.mime_type {
+                item = item.mime_type(mime.trim());
+            }
+            if let Some(ref desc) = assoc.description {
+                item = item.description(desc.clone());
+            }
+            if let Some(ref name) = assoc.name {
+                item = item.name(name.clone());
+            }
+            item
+        })
+        .collect();
+
+    (!mapped.is_empty()).then_some(mapped)
+}
+
+fn build_deep_link_protocols(
+    protocols: &[DeepLinkProtocol],
+) -> Option<Vec<cargo_packager::config::DeepLinkProtocol>> {
+    let mapped: Vec<_> = protocols
+        .iter()
+        .map(|proto| {
+            let mut item = cargo_packager::config::DeepLinkProtocol::new(
+                proto.schemes.iter().map(|s| s.trim()),
+            )
+            .role(map_bundle_type_role(proto.role));
+            if let Some(ref name) = proto.name {
+                item = item.name(name.clone());
+            }
+            item
+        })
+        .collect();
+
+    (!mapped.is_empty()).then_some(mapped)
 }

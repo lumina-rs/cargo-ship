@@ -28,8 +28,8 @@ cargo-ship adds value in three areas:
 - [x] **Tests**: Config parsing, TOML round-trip, config-to-cargo-packager mapping, credential warnings, hook resolution, property-based fuzzing, and a check that every Ship.toml example in the README and the one `cargo ship init` generates both parse (`tests/readme_config_test.rs`)
 
 ### Remaining work
-- [ ] **Config from Cargo.toml**: Read `[package.metadata.ship]` from `Cargo.toml` as alternative to `Ship.toml`
-- [ ] **Additional CLI subcommands**: `compile`, `bundle`, `sign`, `notarize`, `package`, `ci` (individual stage commands)
+- [x] **Config from Cargo.toml**: Read `[package.metadata.ship]` (and `[workspace.metadata.ship]`) from `Cargo.toml` as alternative to `Ship.toml`, inheriting `[package]` fields (including `{ workspace = true }`) and inferring `binary-name`
+- [ ] **Additional CLI subcommands**: `compile`, `bundle`, `sign`, `notarize`, `package` (individual stage commands; `ci` is complete)
 
 ## Phase 1.5: Pipeline Hooks
 **Status**: Complete
@@ -170,7 +170,7 @@ builds Debian archives in pure Rust, so this needs no `dpkg` on the host.
 
 ### Remaining work
 - [ ] **AppImage end-to-end**: the `[linux.appimage]` mapping is wired but untested — building one downloads and runs `linuxdeploy`, so it needs a network-enabled CI job rather than a unit test
-- [ ] **`.desktop` MIME types**: `file_associations` / `deep_link_protocols` are not exposed in Ship.toml yet
+- [x] **`.desktop` MIME types**: `[[file-associations]]` / `[[deep-link-protocols]]` exposed in `Ship.toml` and `[package.metadata.ship]`, validated fail-fast, and mapped to `.desktop` `MimeType=...;` + `Exec=... %F/%U` (plus macOS `Info.plist` and Windows NSIS/WiX)
 
 ### Phase 4.4: Signing & Notarization (macOS extras beyond cargo-packager)
 **Status**: Partial (credentials wired, not end-to-end tested)
@@ -210,13 +210,13 @@ builds Debian archives in pure Rust, so this needs no `dpkg` on the host.
 - [ ] **Tests**: Verify manifest content
 
 ## Phase 7: CI Template Generation
-**Status**: Planned
+**Status**: Complete
 **Goal**: Generate platform-matrix CI workflows.
 
-- [ ] **`cargo ship ci github`**: Generate `.github/workflows/release.yml` via minijinja — matrix of macOS/Windows/Linux runners, cargo install cargo-ship-cli, cargo ship build, artifact upload to GitHub Releases
-- [ ] **`cargo ship ci gitlab`**: Generate `.gitlab-ci.yml` equivalent
-- [ ] **Secret documentation**: Generated workflows include comments listing which repository secrets to configure
-- [ ] **Tests**: Verify generated YAML structure
+- [x] **`cargo ship ci github`**: Generate `.github/workflows/release.yml` (pure-Rust renderer, zero extra dependencies) — matrix of macOS/Windows/Linux/Web runners tailored to `ShipConfig`, `cargo install cargo-ship-cli --locked`, `cargo ship build`, artifact staging (including `ditto` zipping of `.app` bundles and `APPIMAGE_EXTRACT_AND_RUN=1`), `SHA256SUMS.txt`, and upload to GitHub Releases
+- [x] **`cargo ship ci gitlab`**: Generate `.gitlab-ci.yml` equivalent with per-platform build jobs, Generic Package Registry upload via `CI_JOB_TOKEN`, and GitLab Release creation via `release-cli`
+- [x] **Secret documentation**: Generated workflows include comments listing which repository secrets / CI variables to configure for the selected platforms
+- [x] **Tests**: Unit and CLI integration tests verifying YAML validity, platform inference, universal binary / Web tailoring, overwrite protection, and secret wiring
 
 ## Phase 8: Library API & Builder Integration
 **Status**: Complete (core API)
@@ -291,8 +291,9 @@ The cargo-ship GUI is itself a Lumina app, packaged with cargo-ship. This makes 
 | File | Module | Purpose |
 |------|--------|---------|
 | `src/lib.rs` | `cargo_ship` | Library root — re-exports all public modules |
-| `src/main.rs` | CLI | `clap`-based CLI: `build`, `dry-run`, `init` |
-| `src/config.rs` | `config` | Ship.toml types, hook config, validation |
+| `src/main.rs` | CLI | `clap`-based CLI: `build`, `dry-run`, `init`, `doctor`, `ci` |
+| `src/config/` | `config` | `Ship.toml` + `Cargo.toml` metadata types, associations, hook config, validation |
+| `src/ci/` | `ci` | GitHub Actions & GitLab CI release workflow generation |
 | `src/error.rs` | `error` | `ShipError` enum with `thiserror` |
 | `src/pipeline.rs` | `pipeline` | `ShipPipeline` orchestrator, events, outputs |
 | `src/compile.rs` | `compile` | `cargo build` invocation, universal binary via `lipo` |
@@ -311,7 +312,7 @@ Implementation order driven by practical value:
 5. ~~**Phase 4.1** (macOS bundle via cargo-packager)~~ — **Done**
 6. ~~**Phase 8** (Library API)~~ — **Done** (moved up — fell out naturally from pipeline implementation)
 7. ~~**Phase 4.3** (Linux packages via cargo-packager)~~ — **Done**, verified end-to-end
-8. **Phase 7** (CI templates) — web distribution aside, every remaining platform phase needs a machine we do not have. Windows bundling, macOS signing and notarization, and AppImage builds can only be exercised on a matrix runner, so the CI templates are what unblocks them. Moved ahead of 4.2/4.4 for that reason
+8. ~~**Phase 7** (CI templates)~~ — **Done** (`cargo ship ci github` / `gitlab`)
 9. **Phase 4.2** (Windows installer via cargo-packager) — wire NsisConfig/WixConfig, portable .exe, verify on a Windows runner
 10. **Phase 4.4** (Signing + notarization) — end-to-end test with real credentials on a macOS runner
 11. **Phase 5** (WASM/PWA) — web distribution; testable locally, so it can run in parallel with the above

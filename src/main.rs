@@ -1,10 +1,28 @@
 //! CLI entrypoint for `cargo-ship`.
 
+use cargo_ship::ci::{self, CiOptions, CiProvider};
 use cargo_ship::config::{Platform, ShipConfig};
 use cargo_ship::pipeline::{PipelineEvent, ShipPipeline, format_dry_run};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 use std::process;
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CiProviderArg {
+    /// GitHub Actions (.github/workflows/release.yml)
+    Github,
+    /// GitLab CI (.gitlab-ci.yml)
+    Gitlab,
+}
+
+impl From<CiProviderArg> for CiProvider {
+    fn from(arg: CiProviderArg) -> Self {
+        match arg {
+            CiProviderArg::Github => CiProvider::GitHub,
+            CiProviderArg::Gitlab => CiProvider::GitLab,
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(
@@ -29,7 +47,7 @@ enum Commands {
         #[arg(short, long)]
         platform: Option<String>,
 
-        /// Path to Ship.toml. Defaults to ./Ship.toml.
+        /// Path to Ship.toml or Cargo.toml. Defaults to Ship.toml or [package.metadata.ship].
         #[arg(short, long)]
         config: Option<PathBuf>,
 
@@ -44,9 +62,13 @@ enum Commands {
         #[arg(short, long)]
         platform: Option<String>,
 
-        /// Path to Ship.toml.
+        /// Path to Ship.toml or Cargo.toml.
         #[arg(short, long)]
         config: Option<PathBuf>,
+
+        /// Project directory (containing Cargo.toml). Defaults to current directory.
+        #[arg(short = 'd', long)]
+        project_dir: Option<PathBuf>,
     },
 
     /// Initialize a Ship.toml in the current project.
@@ -62,13 +84,48 @@ enum Commands {
         #[arg(short, long)]
         platform: Option<String>,
 
-        /// Optional path to Ship.toml so config-specific tools are checked.
+        /// Optional path to Ship.toml or Cargo.toml so config-specific tools are checked.
         #[arg(short, long)]
         config: Option<PathBuf>,
 
-        /// Project directory (used to locate Ship.toml if present).
+        /// Project directory (used to locate Ship.toml or [package.metadata.ship] if present).
         #[arg(short = 'd', long)]
         project_dir: Option<PathBuf>,
+    },
+
+    /// Generate a CI/CD release workflow (GitHub Actions or GitLab CI).
+    Ci {
+        /// CI provider (`github` or `gitlab`).
+        #[arg(value_enum)]
+        provider: CiProviderArg,
+
+        /// Comma-separated target platforms (macos, windows, linux, web).
+        #[arg(short, long, value_delimiter = ',')]
+        platforms: Vec<String>,
+
+        /// Path to Ship.toml or Cargo.toml. Defaults to auto-detection in project-dir.
+        #[arg(short, long)]
+        config: Option<PathBuf>,
+
+        /// Project directory. Defaults to current directory.
+        #[arg(short = 'd', long)]
+        project_dir: Option<PathBuf>,
+
+        /// Write the generated workflow to a custom file path.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// Overwrite an existing workflow file.
+        #[arg(short, long)]
+        force: bool,
+
+        /// Print the generated workflow to stdout instead of writing a file.
+        #[arg(long)]
+        stdout: bool,
+
+        /// Pin a specific cargo-ship-cli version in the workflow.
+        #[arg(long)]
+        ship_version: Option<String>,
     },
 }
 
@@ -83,13 +140,36 @@ fn main() {
             config,
             project_dir,
         } => cmd_build(platform, config, project_dir),
-        Commands::DryRun { platform, config } => cmd_dry_run(platform, config),
+        Commands::DryRun {
+            platform,
+            config,
+            project_dir,
+        } => cmd_dry_run(platform, config, project_dir),
         Commands::Init { project_dir } => cmd_init(project_dir),
         Commands::Doctor {
             platform,
             config,
             project_dir,
         } => cmd_doctor(platform, config, project_dir),
+        Commands::Ci {
+            provider,
+            platforms,
+            config,
+            project_dir,
+            output,
+            force,
+            stdout,
+            ship_version,
+        } => cmd_ci(
+            provider.into(),
+            platforms,
+            config,
+            project_dir,
+            output,
+            force,
+            stdout,
+            ship_version,
+        ),
     };
 
     if let Err(e) = result {
@@ -102,8 +182,10 @@ fn load_config(
     config_path: Option<PathBuf>,
     project_dir: &std::path::Path,
 ) -> Result<ShipConfig, Box<dyn std::error::Error>> {
-    let path = config_path.unwrap_or_else(|| project_dir.join("Ship.toml"));
-    let config = ShipConfig::load(&path)?;
+    let config = match config_path {
+        Some(path) => ShipConfig::load(&path)?,
+        None => ShipConfig::load_from_dir(project_dir)?,
+    };
 
     // Print config validation warnings
     let warnings = cargo_ship::config::validate_config(&config);
@@ -112,6 +194,25 @@ fn load_config(
     }
 
     Ok(config)
+}
+
+fn load_optional_config(
+    config_path: Option<PathBuf>,
+    project_dir: &std::path::Path,
+) -> Result<Option<ShipConfig>, Box<dyn std::error::Error>> {
+    match config_path {
+        Some(path) => Ok(Some(load_config(Some(path), project_dir)?)),
+        None => {
+            let Some(config) = ShipConfig::load_optional_from_dir(project_dir)? else {
+                return Ok(None);
+            };
+            let warnings = cargo_ship::config::validate_config(&config);
+            for w in &warnings {
+                eprintln!("warning: {}", w.message);
+            }
+            Ok(Some(config))
+        }
+    }
 }
 
 fn cmd_build(
@@ -154,8 +255,12 @@ fn cmd_build(
 fn cmd_dry_run(
     platform: Option<String>,
     config_path: Option<PathBuf>,
+    project_dir: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let project_dir = std::env::current_dir()?;
+    let project_dir = match project_dir {
+        Some(dir) => dir,
+        None => std::env::current_dir()?,
+    };
     let platform = Platform::resolve(platform.as_deref())?;
 
     let config = load_config(config_path, &project_dir)?;
@@ -187,11 +292,7 @@ fn cmd_doctor(
         None => std::env::current_dir()?,
     };
 
-    let config = match config_path {
-        Some(path) => Some(load_config(Some(path), &project_dir)?),
-        None if project_dir.join("Ship.toml").exists() => Some(load_config(None, &project_dir)?),
-        None => None,
-    };
+    let config = load_optional_config(config_path, &project_dir)?;
 
     let reports = match platform {
         Some(p) => vec![cargo_ship::preflight::preflight(
@@ -209,6 +310,52 @@ fn cmd_doctor(
         cargo_ship::preflight::release_profile_warning(&project_dir, config.as_ref())
     {
         eprintln!("warning: {warning}");
+    }
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_ci(
+    provider: CiProvider,
+    platform_args: Vec<String>,
+    config_path: Option<PathBuf>,
+    project_dir: Option<PathBuf>,
+    output: Option<PathBuf>,
+    force: bool,
+    stdout: bool,
+    ship_version: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let project_dir = match project_dir {
+        Some(dir) => dir,
+        None => std::env::current_dir()?,
+    };
+
+    let config = load_optional_config(config_path, &project_dir)?;
+
+    let platforms = platform_args
+        .iter()
+        .map(|s| s.parse::<Platform>())
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut options = CiOptions::default();
+    options.platforms = platforms;
+    options.output_path = output;
+    options.force = force;
+    options.cargo_ship_version = ship_version;
+
+    if stdout {
+        let yaml = ci::render_workflow(provider, config.as_ref(), &options)?;
+        print!("{yaml}");
+    } else {
+        let result = ci::write_workflow(provider, &project_dir, config.as_ref(), &options)?;
+        let list: Vec<&str> = result.platforms.iter().map(Platform::as_str).collect();
+        println!(
+            "Created {} ({}, platforms: {})",
+            result.output_path.display(),
+            provider.as_str(),
+            list.join(", ")
+        );
     }
 
     Ok(())

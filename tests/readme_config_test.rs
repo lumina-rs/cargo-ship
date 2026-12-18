@@ -48,11 +48,36 @@ fn readme_ship_toml_examples_parse() {
          or the fence language changed?"
     );
 
+    let mut ship_count = 0usize;
+    let mut cargo_meta_count = 0usize;
+
     for (line, block) in examples {
-        if let Err(e) = toml::from_str::<ShipConfig>(&block) {
-            panic!("README.md Ship.toml example at line {line} does not parse: {e}\n\n{block}");
+        if block.contains("[package.metadata.ship") {
+            let dir = tempfile::tempdir().expect("create temp dir");
+            let cargo_toml = dir.path().join("Cargo.toml");
+            std::fs::write(&cargo_toml, &block).expect("write Cargo.toml");
+            if let Err(e) = ShipConfig::load_from_cargo_toml(&cargo_toml) {
+                panic!(
+                    "README.md [package.metadata.ship] example at line {line} does not parse: {e}\n\n{block}"
+                );
+            }
+            cargo_meta_count += 1;
+        } else {
+            if let Err(e) = toml::from_str::<ShipConfig>(&block) {
+                panic!("README.md Ship.toml example at line {line} does not parse: {e}\n\n{block}");
+            }
+            ship_count += 1;
         }
     }
+
+    assert!(
+        ship_count >= 1,
+        "expected at least one Ship.toml example in README.md"
+    );
+    assert!(
+        cargo_meta_count >= 1,
+        "expected at least one [package.metadata.ship] example in README.md"
+    );
 }
 
 #[test]

@@ -360,3 +360,202 @@ fn pipeline_run_web_honors_cancel_token() {
 
     assert!(matches!(err, cargo_ship::error::ShipError::Cancelled));
 }
+
+// -- Cargo.toml [package.metadata.ship], associations, and CLI CI workflows --
+
+#[test]
+#[cfg(target_os = "macos")]
+fn macos_app_from_cargo_metadata_emits_document_and_url_types_in_info_plist() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).expect("create src");
+    std::fs::write(
+        root.join("Cargo.toml"),
+        r#"[package]
+name = "order-history"
+version = "0.5.0"
+edition = "2024"
+description = "Order inspection tool"
+
+[workspace]
+
+[package.metadata.ship]
+name = "Order History"
+identifier = "com.example.order-history"
+formats = ["app"]
+
+[[package.metadata.ship.file-associations]]
+extensions = ["ord"]
+mime-type = "application/x-order-history"
+name = "Order File"
+role = "viewer"
+
+[[package.metadata.ship.deep-link-protocols]]
+schemes = ["order-history"]
+name = "Order History URL"
+role = "editor"
+"#,
+    )
+    .expect("write Cargo.toml");
+    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+
+    let config = ShipConfig::load_from_dir(root).expect("load [package.metadata.ship]");
+    assert_eq!(config.package.name, "Order History");
+    assert_eq!(config.package.binary_name(), "order-history");
+
+    let outputs = ShipPipeline::new(config)
+        .project_dir(root)
+        .run(Platform::Macos)
+        .expect("macOS .app from Cargo.toml metadata should build");
+
+    assert_eq!(outputs.len(), 1);
+    let plist_path = outputs[0].path.join("Contents/Info.plist");
+    let plist_text = std::fs::read_to_string(&plist_path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", plist_path.display()));
+
+    assert!(
+        plist_text.contains("CFBundleDocumentTypes"),
+        "missing CFBundleDocumentTypes in Info.plist:\n{plist_text}"
+    );
+    assert!(
+        plist_text.contains("<string>ord</string>"),
+        "missing file extension in Info.plist:\n{plist_text}"
+    );
+    assert!(
+        plist_text.contains("<string>Order File</string>"),
+        "missing CFBundleTypeName in Info.plist:\n{plist_text}"
+    );
+    assert!(
+        plist_text.contains("<string>Viewer</string>"),
+        "missing CFBundleTypeRole in Info.plist:\n{plist_text}"
+    );
+    assert!(
+        plist_text.contains("CFBundleURLTypes"),
+        "missing CFBundleURLTypes in Info.plist:\n{plist_text}"
+    );
+    assert!(
+        plist_text.contains("<string>order-history</string>"),
+        "missing URL scheme in Info.plist:\n{plist_text}"
+    );
+    assert!(
+        plist_text.contains("<string>Order History URL</string>"),
+        "missing CFBundleURLName in Info.plist:\n{plist_text}"
+    );
+}
+
+#[test]
+#[cfg(feature = "cli")]
+fn cli_ci_dry_run_and_doctor_work_with_cargo_metadata() {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_cargo-ship");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    std::fs::write(
+        root.join("Cargo.toml"),
+        r#"[package]
+name = "meta-cli-demo"
+version = "0.3.0"
+edition = "2024"
+
+[workspace]
+
+[package.metadata.ship]
+name = "Meta CLI Demo"
+identifier = "com.example.meta-cli-demo"
+universal-binary = true
+formats = ["app", "dmg", "deb"]
+
+[package.metadata.ship.web]
+use-trunk = true
+"#,
+    )
+    .expect("write Cargo.toml");
+
+    // 1. `cargo ship dry-run -d <root>` loads `[package.metadata.ship]` with no Ship.toml.
+    let dry_run = Command::new(bin)
+        .args(["ship", "dry-run", "-d"])
+        .arg(root)
+        .output()
+        .expect("run cargo-ship dry-run");
+    assert!(
+        dry_run.status.success(),
+        "dry-run failed: {}",
+        String::from_utf8_lossy(&dry_run.stderr)
+    );
+
+    // 2. `cargo ship doctor -d <root>` loads `[package.metadata.ship]` without error.
+    let doctor = Command::new(bin)
+        .args(["ship", "doctor", "-d"])
+        .arg(root)
+        .output()
+        .expect("run cargo-ship doctor");
+    assert!(
+        doctor.status.success(),
+        "doctor failed: {}",
+        String::from_utf8_lossy(&doctor.stderr)
+    );
+
+    // 3. `cargo ship ci github -d <root>` writes `.github/workflows/release.yml` tailored to metadata.
+    let ci_gh = Command::new(bin)
+        .args(["ship", "ci", "github", "-d"])
+        .arg(root)
+        .output()
+        .expect("run cargo-ship ci github");
+    assert!(
+        ci_gh.status.success(),
+        "ci github failed: {}",
+        String::from_utf8_lossy(&ci_gh.stderr)
+    );
+    let gh_path = root.join(".github/workflows/release.yml");
+    let gh_yaml = std::fs::read_to_string(&gh_path).expect("read release.yml");
+    assert!(gh_yaml.contains("aarch64-apple-darwin,x86_64-apple-darwin"));
+    assert!(gh_yaml.contains("meta-cli-demo-web.tar.gz"));
+    // package.formats has only app/dmg/deb, so Windows was inferred out.
+    assert!(!gh_yaml.contains("windows-latest"));
+
+    // 4. Re-running without `--force` fails cleanly; with `--force --platforms linux` overwrites.
+    let ci_dup = Command::new(bin)
+        .args(["ship", "ci", "github", "-d"])
+        .arg(root)
+        .output()
+        .expect("run duplicate ci github");
+    assert!(!ci_dup.status.success());
+    assert!(String::from_utf8_lossy(&ci_dup.stderr).contains("already exists"));
+
+    let ci_force = Command::new(bin)
+        .args([
+            "ship",
+            "ci",
+            "github",
+            "--force",
+            "--platforms",
+            "linux",
+            "-d",
+        ])
+        .arg(root)
+        .output()
+        .expect("run forced ci github");
+    assert!(ci_force.status.success());
+    let forced_yaml = std::fs::read_to_string(&gh_path).expect("read overwritten release.yml");
+    assert!(!forced_yaml.contains("macos-latest"));
+    assert!(forced_yaml.contains("ubuntu-latest"));
+
+    // 5. `cargo ship ci gitlab --stdout -d <root>` prints YAML without creating `.gitlab-ci.yml`.
+    let ci_gl = Command::new(bin)
+        .args(["ship", "ci", "gitlab", "--stdout", "-d"])
+        .arg(root)
+        .output()
+        .expect("run ci gitlab --stdout");
+    assert!(
+        ci_gl.status.success(),
+        "ci gitlab failed: {}",
+        String::from_utf8_lossy(&ci_gl.stderr)
+    );
+    let gl_yaml = String::from_utf8_lossy(&ci_gl.stdout);
+    assert!(gl_yaml.contains("build:macos:"));
+    assert!(gl_yaml.contains("build:linux:"));
+    assert!(gl_yaml.contains("build:web:"));
+    assert!(!root.join(".gitlab-ci.yml").exists());
+}

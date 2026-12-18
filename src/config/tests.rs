@@ -608,3 +608,359 @@ fn programmatic_defaults_match_serde_defaults() {
     assert_eq!(cfg.package.version, "1.0.0");
     assert_eq!(cfg.hooks.timeout, 300);
 }
+
+// -- [package.metadata.ship] in Cargo.toml --
+
+#[test]
+fn load_from_cargo_toml_inherits_package_fields_and_infers_binary_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cargo_toml = dir.path().join("Cargo.toml");
+    std::fs::write(
+        &cargo_toml,
+        r#"
+[package]
+name = "order-history"
+version = "1.4.0"
+description = "Inspect orders"
+authors = ["Alice <alice@example.com>"]
+license = "MIT OR Apache-2.0"
+homepage = "https://example.com/orders"
+
+[package.metadata.ship]
+name = "Order History"
+identifier = "com.example.order-history"
+universal-binary = true
+formats = ["app", "dmg", "deb"]
+
+[package.metadata.ship.linux]
+category = "Development"
+dependencies = ["libc6"]
+
+[[package.metadata.ship.file-associations]]
+extensions = ["ord"]
+mime-type = "application/x-order-history"
+name = "Order File"
+role = "viewer"
+
+[[package.metadata.ship.deep-link-protocols]]
+schemes = ["order-history"]
+name = "Order History URL"
+"#,
+    )
+    .expect("write Cargo.toml");
+
+    // Both load_from_dir (no Ship.toml) and load(&cargo_toml) should read it.
+    let cfg = ShipConfig::load_from_dir(dir.path()).expect("load from dir");
+    let direct = ShipConfig::load(&cargo_toml).expect("load Cargo.toml directly");
+    assert_eq!(cfg.package.name, "Order History");
+    assert_eq!(direct.package.name, "Order History");
+    assert_eq!(cfg.package.binary_name.as_deref(), Some("order-history"));
+    assert_eq!(cfg.package.binary_name(), "order-history");
+    assert_eq!(cfg.package.version, "1.4.0");
+    assert_eq!(cfg.package.description.as_deref(), Some("Inspect orders"));
+    assert_eq!(cfg.package.authors, vec!["Alice <alice@example.com>"]);
+    assert_eq!(cfg.package.license.as_deref(), Some("MIT OR Apache-2.0"));
+    assert_eq!(
+        cfg.package.homepage.as_deref(),
+        Some("https://example.com/orders")
+    );
+    assert_eq!(
+        cfg.package.identifier.as_deref(),
+        Some("com.example.order-history")
+    );
+    assert!(cfg.package.universal_binary);
+    assert_eq!(cfg.package.formats, vec!["app", "dmg", "deb"]);
+
+    let linux = cfg.linux.as_ref().expect("linux section");
+    assert_eq!(linux.category.as_deref(), Some("Development"));
+    assert_eq!(linux.dependencies, vec!["libc6"]);
+
+    assert_eq!(cfg.file_associations.len(), 1);
+    assert_eq!(cfg.file_associations[0].extensions, vec!["ord"]);
+    assert_eq!(
+        cfg.file_associations[0].mime_type.as_deref(),
+        Some("application/x-order-history")
+    );
+    assert_eq!(cfg.file_associations[0].role, BundleTypeRole::Viewer);
+
+    assert_eq!(cfg.deep_link_protocols.len(), 1);
+    assert_eq!(cfg.deep_link_protocols[0].schemes, vec!["order-history"]);
+    assert!(cfg.validate_associations().is_ok());
+}
+
+#[test]
+fn load_from_cargo_toml_supports_workspace_inheritance_and_default_run() {
+    let ws = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        ws.path().join("Cargo.toml"),
+        r#"
+[workspace]
+members = ["app"]
+
+[workspace.package]
+version = "2.5.0"
+description = "Workspace App"
+authors = ["Workspace Team"]
+license = "Apache-2.0"
+homepage = "https://example.org"
+"#,
+    )
+    .expect("write workspace Cargo.toml");
+
+    let app_dir = ws.path().join("app");
+    std::fs::create_dir_all(&app_dir).expect("mkdir app");
+    std::fs::write(
+        app_dir.join("Cargo.toml"),
+        r#"
+[package]
+name = "my-app-cli"
+default-run = "my-app"
+version.workspace = true
+description.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+
+[package.metadata.ship]
+identifier = "org.example.my-app"
+"#,
+    )
+    .expect("write member Cargo.toml");
+
+    let cfg = ShipConfig::load_from_dir(&app_dir).expect("load workspace member");
+    assert_eq!(cfg.package.name, "my-app-cli");
+    assert_eq!(cfg.package.binary_name.as_deref(), Some("my-app"));
+    assert_eq!(cfg.package.version, "2.5.0");
+    assert_eq!(cfg.package.description.as_deref(), Some("Workspace App"));
+    assert_eq!(cfg.package.authors, vec!["Workspace Team"]);
+    assert_eq!(cfg.package.license.as_deref(), Some("Apache-2.0"));
+    assert_eq!(cfg.package.homepage.as_deref(), Some("https://example.org"));
+}
+
+#[test]
+fn load_from_cargo_toml_supports_nested_package_table_and_rejects_duplicates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cargo_toml = dir.path().join("Cargo.toml");
+
+    std::fs::write(
+        &cargo_toml,
+        r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[package.metadata.ship.package]
+identifier = "com.example.demo"
+formats = ["deb"]
+"#,
+    )
+    .expect("write Cargo.toml");
+
+    let cfg = ShipConfig::load_from_cargo_toml(&cargo_toml).expect("nested package table");
+    assert_eq!(cfg.package.identifier.as_deref(), Some("com.example.demo"));
+    assert_eq!(cfg.package.formats, vec!["deb"]);
+
+    // Setting the same field both flat and nested must error instead of silently shadowing.
+    std::fs::write(
+        &cargo_toml,
+        r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[package.metadata.ship]
+identifier = "com.example.flat"
+
+[package.metadata.ship.package]
+identifier = "com.example.nested"
+"#,
+    )
+    .expect("write duplicate Cargo.toml");
+
+    let err = ShipConfig::load_from_cargo_toml(&cargo_toml).unwrap_err();
+    assert!(err.to_string().contains("identifier"));
+}
+
+#[test]
+fn load_from_cargo_toml_supports_workspace_metadata_and_example_without_binary_conflict() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cargo_toml = dir.path().join("Cargo.toml");
+
+    std::fs::write(
+        &cargo_toml,
+        r#"
+[workspace]
+members = ["crates/app"]
+
+[workspace.package]
+version = "0.9.0"
+
+[workspace.metadata.ship]
+name = "Showcase"
+identifier = "com.example.showcase"
+
+[workspace.metadata.ship.build]
+package = "app"
+example = "showcase_demo"
+"#,
+    )
+    .expect("write virtual workspace Cargo.toml");
+
+    let cfg = ShipConfig::load_from_dir(dir.path()).expect("load workspace.metadata.ship");
+    assert_eq!(cfg.package.name, "Showcase");
+    assert_eq!(cfg.package.version, "0.9.0");
+    assert_eq!(cfg.package.binary_name, None);
+    assert_eq!(cfg.build.example(), Some("showcase_demo"));
+    assert!(cfg.validate_build().is_ok());
+}
+
+#[test]
+fn ship_toml_takes_precedence_over_cargo_metadata_and_unknown_keys_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        r#"
+[package]
+name = "from-cargo"
+version = "0.1.0"
+
+[package.metadata.ship]
+name = "From Cargo Metadata"
+"#,
+    )
+    .expect("write Cargo.toml");
+
+    // Without Ship.toml, Cargo.toml metadata is loaded.
+    let from_cargo = ShipConfig::load_from_dir(dir.path()).expect("load cargo metadata");
+    assert_eq!(from_cargo.package.name, "From Cargo Metadata");
+
+    // With Ship.toml present, Ship.toml wins.
+    std::fs::write(
+        dir.path().join("Ship.toml"),
+        "[package]\nname = \"From Ship.toml\"\nversion = \"0.2.0\"\n",
+    )
+    .expect("write Ship.toml");
+    let from_ship = ShipConfig::load_from_dir(dir.path()).expect("load Ship.toml");
+    assert_eq!(from_ship.package.name, "From Ship.toml");
+
+    // Unknown keys in [package.metadata.ship] fail loudly (deny_unknown_fields).
+    let bad_dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        bad_dir.path().join("Cargo.toml"),
+        r#"
+[package]
+name = "typo"
+version = "0.1.0"
+
+[package.metadata.ship]
+universal_binary = true
+"#,
+    )
+    .expect("write bad Cargo.toml");
+    let err = ShipConfig::load_from_dir(bad_dir.path()).unwrap_err();
+    assert!(
+        err.to_string().contains("universal_binary"),
+        "expected unknown field name in error: {err}"
+    );
+
+    // Optional loader returns None when neither Ship.toml nor metadata exists.
+    let empty_dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        empty_dir.path().join("Cargo.toml"),
+        "[package]\nname = \"plain\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write plain Cargo.toml");
+    assert!(
+        ShipConfig::load_optional_from_dir(empty_dir.path())
+            .expect("optional load")
+            .is_none()
+    );
+}
+
+// -- File associations & deep-link protocols --
+
+#[test]
+fn associations_parse_round_trip_and_validate() {
+    let toml_str = r#"
+[package]
+name = "DocEditor"
+version = "1.0.0"
+
+[[file-associations]]
+extensions = ["md", "markdown"]
+mime-type = "text/markdown"
+name = "Markdown Document"
+description = "Markdown source file"
+role = "editor"
+
+[[file-associations]]
+mime-type = "inode/directory"
+
+[[deep-link-protocols]]
+schemes = ["doceditor", "doceditor+beta"]
+name = "DocEditor Link"
+role = "viewer"
+"#;
+
+    let cfg: ShipConfig = toml::from_str(toml_str).expect("parse associations");
+    assert!(cfg.validate_associations().is_ok());
+    assert_eq!(cfg.file_associations.len(), 2);
+    assert_eq!(cfg.file_associations[0].extensions, vec!["md", "markdown"]);
+    assert_eq!(
+        cfg.file_associations[0].mime_type.as_deref(),
+        Some("text/markdown")
+    );
+    assert_eq!(cfg.file_associations[0].role, BundleTypeRole::Editor);
+    assert!(cfg.file_associations[1].extensions.is_empty());
+    assert_eq!(cfg.deep_link_protocols.len(), 1);
+    assert_eq!(cfg.deep_link_protocols[0].role, BundleTypeRole::Viewer);
+
+    let serialized = toml::to_string(&cfg).expect("serialize");
+    let reparsed: ShipConfig = toml::from_str(&serialized).expect("reparse");
+    assert_eq!(reparsed.file_associations, cfg.file_associations);
+    assert_eq!(reparsed.deep_link_protocols, cfg.deep_link_protocols);
+}
+
+#[test]
+fn associations_validation_rejects_malformed_entries() {
+    let cases = [
+        (
+            "[[file-associations]]\n",
+            "at least one extension or a mime-type",
+        ),
+        (
+            "[[file-associations]]\nextensions = [\".md\"]\n",
+            "must not start with '.'",
+        ),
+        (
+            "[[file-associations]]\nextensions = [\"md\"]\nmime-type = \"not-a-mime\"\n",
+            "type/subtype",
+        ),
+        (
+            "[[file-associations]]\nextensions = [\"md\"]\nmime-type = \"text/plain;evil\"\n",
+            "must not contain whitespace, ';'",
+        ),
+        (
+            "[[deep-link-protocols]]\nschemes = []\n",
+            "at least one URL scheme",
+        ),
+        (
+            "[[deep-link-protocols]]\nschemes = [\"myapp://\"]\n",
+            "must not include \"://\"",
+        ),
+        (
+            "[[deep-link-protocols]]\nschemes = [\"123bad\"]\n",
+            "RFC 3986",
+        ),
+    ];
+
+    for (snippet, expected_msg) in cases {
+        let full = format!("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n{snippet}");
+        let cfg: ShipConfig = toml::from_str(&full).expect("parse case");
+        let err = cfg.validate_associations().unwrap_err().to_string();
+        assert!(
+            err.contains(expected_msg),
+            "snippet `{snippet}` expected error containing `{expected_msg}`, got: {err}"
+        );
+    }
+}

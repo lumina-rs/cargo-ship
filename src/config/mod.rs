@@ -1,8 +1,11 @@
 //! Configuration types for `cargo-ship`.
 //!
-//! Loaded from a standalone `Ship.toml` file via [`ShipConfig::load`] or
+//! Loaded from a standalone `Ship.toml` file or `[package.metadata.ship]` in
+//! `Cargo.toml` via [`ShipConfig::load`] / [`ShipConfig::load_from_dir`], or
 //! constructed programmatically via [`ShipConfig::new`] and `Default`.
 
+mod associations;
+mod cargo_metadata;
 mod hooks;
 mod platform;
 mod validate;
@@ -11,6 +14,7 @@ mod validate;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
 
+pub use associations::{BundleTypeRole, DeepLinkProtocol, FileAssociation};
 pub(crate) use hooks::HookEnv;
 pub use hooks::{
     HookStage, HooksConfig, PlatformHooks, validate_all_hook_paths, validate_hook_path,
@@ -65,6 +69,16 @@ pub struct ShipConfig {
     /// Pipeline hooks — user scripts that run at defined pipeline stages.
     #[serde(default)]
     pub hooks: HooksConfig,
+
+    /// File type associations (`[[file-associations]]`) for desktop integration
+    /// (Linux `.desktop` `MimeType`, macOS `CFBundleDocumentTypes`, Windows NSIS/WiX).
+    #[serde(default)]
+    pub file_associations: Vec<FileAssociation>,
+
+    /// Custom URL scheme / deep-link protocol handlers (`[[deep-link-protocols]]`)
+    /// (Linux `.desktop` `x-scheme-handler/<scheme>`, macOS `CFBundleURLTypes`, Windows registry).
+    #[serde(default)]
+    pub deep_link_protocols: Vec<DeepLinkProtocol>,
 }
 
 /// Package metadata.
@@ -339,11 +353,19 @@ impl ShipConfig {
         }
     }
 
-    /// Load and parse a `Ship.toml` configuration from `path`.
+    /// Load and parse a `cargo-ship` configuration from `path`.
+    ///
+    /// If `path` is named `Cargo.toml`, reads `[package.metadata.ship]` (or
+    /// `[workspace.metadata.ship]`) via [`Self::load_from_cargo_toml`].
+    /// Otherwise parses `path` as a standalone `Ship.toml`.
     ///
     /// Returns [`ShipError::Config`] if the file does not exist or cannot be parsed
     /// as valid TOML, and [`ShipError::Io`] on read failures.
     pub fn load(path: &Path) -> Result<Self, ShipError> {
+        if path.file_name().is_some_and(|name| name == "Cargo.toml") {
+            return Self::load_from_cargo_toml(path);
+        }
+
         if !path.exists() {
             return Err(ShipError::Config {
                 message: format!(
@@ -363,9 +385,64 @@ impl ShipConfig {
         })
     }
 
-    /// Load `Ship.toml` from `project_dir` (i.e. `project_dir.join("Ship.toml")`).
+    /// Load configuration from `[package.metadata.ship]` (or
+    /// `[workspace.metadata.ship]`) inside a `Cargo.toml` manifest.
+    ///
+    /// Package fields (`name`, `version`, `description`, `authors`, `license`,
+    /// `homepage`) are inherited from `[package]` (including `{ workspace = true }`
+    /// inheritance from an enclosing `[workspace.package]`) unless overridden
+    /// under `[package.metadata.ship]`.
+    pub fn load_from_cargo_toml(path: &Path) -> Result<Self, ShipError> {
+        cargo_metadata::load_from_cargo_toml(path)
+    }
+
+    /// Load configuration from `project_dir`.
+    ///
+    /// Checks `project_dir/Ship.toml` first; if absent, falls back to
+    /// `[package.metadata.ship]` (or `[workspace.metadata.ship]`) in
+    /// `project_dir/Cargo.toml`.
     pub fn load_from_dir(project_dir: &Path) -> Result<Self, ShipError> {
-        Self::load(&project_dir.join("Ship.toml"))
+        let ship_toml = project_dir.join("Ship.toml");
+        if ship_toml.exists() {
+            return Self::load(&ship_toml);
+        }
+
+        let cargo_toml = project_dir.join("Cargo.toml");
+        if cargo_metadata::cargo_toml_has_ship_metadata(&cargo_toml) {
+            return Self::load_from_cargo_toml(&cargo_toml);
+        }
+
+        Err(ShipError::Config {
+            message: format!(
+                "Ship.toml not found at {} and no [package.metadata.ship] section found in Cargo.toml. \
+                 Run `cargo ship init` or add [package.metadata.ship] to Cargo.toml.",
+                ship_toml.display()
+            ),
+        })
+    }
+
+    /// Load configuration from `project_dir` if either `Ship.toml` or a
+    /// `[package.metadata.ship]` / `[workspace.metadata.ship]` table exists.
+    ///
+    /// Returns `Ok(None)` when neither configuration source is present, while
+    /// still propagating parse errors if a present configuration is malformed.
+    pub fn load_optional_from_dir(project_dir: &Path) -> Result<Option<Self>, ShipError> {
+        let ship_toml = project_dir.join("Ship.toml");
+        if ship_toml.exists() {
+            return Self::load(&ship_toml).map(Some);
+        }
+
+        let cargo_toml = project_dir.join("Cargo.toml");
+        if cargo_metadata::cargo_toml_has_ship_metadata(&cargo_toml) {
+            return Self::load_from_cargo_toml(&cargo_toml).map(Some);
+        }
+
+        Ok(None)
+    }
+
+    /// Validate `[[file-associations]]` and `[[deep-link-protocols]]` entries.
+    pub fn validate_associations(&self) -> Result<(), ShipError> {
+        associations::validate_associations(&self.file_associations, &self.deep_link_protocols)
     }
 
     /// The formats to build for `platform`.

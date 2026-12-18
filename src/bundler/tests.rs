@@ -543,3 +543,188 @@ fn appimage_apprun_fixup_stages_plugin_and_fixes_permissions() {
         assert_eq!(fixed_mode, 0o755);
     }
 }
+
+#[test]
+fn build_packager_config_maps_file_associations_and_deep_link_protocols() {
+    let ship_config: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "NotePad"
+binary-name = "notepad"
+version = "1.0.0"
+identifier = "com.example.notepad"
+
+[linux]
+formats = ["deb"]
+category = "Utility"
+
+[[file-associations]]
+extensions = ["md", "txt"]
+mime-type = "text/markdown"
+name = "Markdown"
+description = "Markdown Document"
+role = "editor"
+
+[[file-associations]]
+mime-type = "inode/directory"
+
+[[deep-link-protocols]]
+schemes = ["notepad", "notepad-dev"]
+name = "NotePad URI"
+role = "viewer"
+"#,
+    )
+    .unwrap();
+
+    assert!(validate_for(&ship_config, Platform::Linux).is_ok());
+    assert!(validate_for(&ship_config, Platform::Macos).is_ok());
+    assert!(validate_for(&ship_config, Platform::Windows).is_ok());
+
+    // Linux receives both file associations (including the MIME-only one) and protocols.
+    let linux_cfg = build_packager_config(
+        &ship_config,
+        Platform::Linux,
+        Path::new("/tmp/target/release/notepad"),
+        &[],
+        "x86_64-unknown-linux-gnu",
+        Path::new("/tmp/project"),
+    )
+    .unwrap();
+    let linux_assocs = linux_cfg
+        .file_associations
+        .expect("linux file_associations");
+    assert_eq!(linux_assocs.len(), 2);
+    assert_eq!(linux_assocs[0].extensions, vec!["md", "txt"]);
+    assert_eq!(linux_assocs[0].mime_type.as_deref(), Some("text/markdown"));
+    assert_eq!(
+        linux_assocs[1].mime_type.as_deref(),
+        Some("inode/directory")
+    );
+    let linux_protos = linux_cfg
+        .deep_link_protocols
+        .expect("linux deep_link_protocols");
+    assert_eq!(linux_protos.len(), 1);
+    assert_eq!(linux_protos[0].schemes, vec!["notepad", "notepad-dev"]);
+
+    // macOS filters out the extension-less MIME-only association so cargo-packager never panics.
+    let macos_cfg = build_packager_config(
+        &ship_config,
+        Platform::Macos,
+        Path::new("/tmp/target/release/notepad"),
+        &[],
+        "aarch64-apple-darwin",
+        Path::new("/tmp/project"),
+    )
+    .unwrap();
+    let macos_assocs = macos_cfg
+        .file_associations
+        .expect("macos file_associations");
+    assert_eq!(macos_assocs.len(), 1);
+    assert_eq!(macos_assocs[0].extensions, vec!["md", "txt"]);
+    assert_eq!(macos_assocs[0].name.as_deref(), Some("Markdown"));
+    assert_eq!(
+        macos_assocs[0].role,
+        cargo_packager::config::BundleTypeRole::Editor
+    );
+    let macos_protos = macos_cfg
+        .deep_link_protocols
+        .expect("macos deep_link_protocols");
+    assert_eq!(
+        macos_protos[0].role,
+        cargo_packager::config::BundleTypeRole::Viewer
+    );
+}
+
+#[test]
+fn default_desktop_template_terminates_mime_type_list_with_semicolon() {
+    assert!(DESKTOP_ENTRY_TEMPLATE.contains("\nMimeType={{mime_type}};\n"));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn deb_desktop_entry_renders_mime_types_and_deep_link_schemes_with_trailing_semicolon() {
+    use std::io::Read;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let dummy_bin = bin_dir.join("note-app");
+    std::fs::write(&dummy_bin, b"#!/bin/sh\nexit 0\n").unwrap();
+
+    let cfg: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Note App"
+binary-name = "note-app"
+version = "0.4.0"
+identifier = "com.example.note-app"
+
+[linux]
+formats = ["deb"]
+category = "Utility"
+
+[[file-associations]]
+extensions = ["md"]
+mime-type = "text/markdown"
+
+[[file-associations]]
+mime-type = "text/plain"
+
+[[deep-link-protocols]]
+schemes = ["noteapp", "noteapp-dev"]
+"#,
+    )
+    .unwrap();
+
+    let out = bundle(
+        &cfg,
+        Platform::Linux,
+        &dummy_bin,
+        &[],
+        "x86_64-unknown-linux-gnu",
+        dir.path(),
+        &None,
+    )
+    .expect("pure-Rust .deb bundle should succeed on any host");
+    assert_eq!(out.artifacts.len(), 1);
+
+    let deb_file = std::fs::File::open(&out.artifacts[0]).expect("open .deb");
+    let mut archive = ar::Archive::new(deb_file);
+    let mut desktop_entry = None;
+
+    while let Some(entry) = archive.next_entry() {
+        let mut entry = entry.expect("ar entry");
+        let name = String::from_utf8_lossy(entry.header().identifier()).into_owned();
+        if name == "data.tar.gz" {
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).expect("read data.tar.gz");
+            let gz = flate2::read::GzDecoder::new(bytes.as_slice());
+            let mut tar = tar::Archive::new(gz);
+            for tar_entry in tar.entries().expect("tar entries") {
+                let mut tar_entry = tar_entry.expect("tar entry");
+                let path = tar_entry.path().expect("path").display().to_string();
+                if path.ends_with(".desktop") {
+                    let mut text = String::new();
+                    tar_entry.read_to_string(&mut text).expect("read desktop");
+                    desktop_entry = Some(text);
+                }
+            }
+        }
+    }
+
+    let desktop = desktop_entry.expect(".desktop entry inside .deb");
+    assert!(
+        desktop.contains("StartupNotify=true"),
+        "missing StartupNotify:\n{desktop}"
+    );
+    assert!(
+        desktop.contains("Exec=note-app %U"),
+        "expected %U exec arg for deep-link protocols:\n{desktop}"
+    );
+    assert!(
+        desktop.contains(
+            "MimeType=text/markdown;text/plain;x-scheme-handler/noteapp;x-scheme-handler/noteapp-dev;"
+        ),
+        "expected trailing-semicolon MimeType list:\n{desktop}"
+    );
+}

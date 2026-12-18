@@ -221,6 +221,7 @@ pub(crate) fn validate_for(config: &ShipConfig, platform: Platform) -> Result<()
         }
     }
     category_for(config, platform)?;
+    config.validate_associations()?;
     Ok(())
 }
 
