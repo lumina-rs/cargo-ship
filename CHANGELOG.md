@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-17
+
 ### Added
 - Full Rust application distribution pipeline (`compile → icons → bundle → sign → package`) via `cargo-ship` CLI, `cargo_ship` library API, and optional `cargo-ship-mcp` MCP server (`--features mcp`).
 - Single-file `Ship.toml` configuration with workspace/profile/feature `[build]` knobs, platform format selection, and `[hooks]` scripts with progressive `SHIP_*` environment variables.
