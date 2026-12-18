@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-18
+
+### Fixed
+- Resolved tool discovery and subprocess `PATH` (plus `CARGO_HOME` and `RUSTUP_HOME`) for GUI hosts launched outside a terminal (macOS `.app` bundles, Linux desktop launchers), probing the user's non-interactive login shell when `cargo` is missing from inherited `PATH` and appending standard toolchain/Homebrew fallback directories.
+
 ## [0.1.0] - 2026-12-17
 
 ### Added

@@ -1,6 +1,6 @@
 [package]
 name = "cargo-ship-cli"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 default-run = "cargo-ship"
 description = "Build, bundle, sign, and distribute Rust applications for every platform"
