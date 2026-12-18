@@ -728,3 +728,108 @@ schemes = ["noteapp", "noteapp-dev"]
         "expected trailing-semicolon MimeType list:\n{desktop}"
     );
 }
+
+#[test]
+fn macos_formats_and_dmg_config_map_and_validate() {
+    let ship_config: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Studio"
+binary-name = "studio"
+version = "1.0.0"
+identifier = "com.example.studio"
+formats = ["deb", "exe"]
+
+[macos]
+formats = ["app", "dmg"]
+minimum-system-version = "13.0"
+
+[macos.dmg]
+background = "assets/dmg-bg.png"
+window-position = { x = 400, y = 200 }
+window-size = { width = 660, height = 400 }
+app-position = { x = 180, y = 170 }
+application-folder-position = { x = 480, y = 170 }
+"#,
+    )
+    .unwrap();
+
+    // `[macos].formats` overrides `package.formats` (which had no macOS formats).
+    assert_eq!(
+        ship_config.formats_for(Platform::Macos).unwrap(),
+        vec!["app", "dmg"]
+    );
+    assert!(validate_for(&ship_config, Platform::Macos).is_ok());
+
+    let cfg = build_packager_config(
+        &ship_config,
+        Platform::Macos,
+        Path::new("/tmp/target/release/studio"),
+        &[],
+        "aarch64-apple-darwin",
+        Path::new("/tmp/project"),
+    )
+    .unwrap();
+
+    assert_eq!(
+        cfg.formats,
+        Some(vec![
+            cargo_packager::PackageFormat::App,
+            cargo_packager::PackageFormat::Dmg,
+        ])
+    );
+
+    let dmg = cfg.dmg.expect("dmg config mapped");
+    assert_eq!(
+        dmg.background,
+        Some(PathBuf::from("/tmp/project/assets/dmg-bg.png"))
+    );
+    assert_eq!(
+        dmg.window_position,
+        Some(cargo_packager::config::Position { x: 400, y: 200 })
+    );
+    assert_eq!(
+        dmg.window_size,
+        Some(cargo_packager::config::Size {
+            width: 660,
+            height: 400
+        })
+    );
+    assert_eq!(
+        dmg.app_position,
+        Some(cargo_packager::config::Position { x: 180, y: 170 })
+    );
+    assert_eq!(
+        dmg.app_folder_position,
+        Some(cargo_packager::config::Position { x: 480, y: 170 })
+    );
+
+    // Foreign format under `[macos].formats` is rejected.
+    let bad_fmt: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Studio"
+version = "1.0.0"
+
+[macos]
+formats = ["app", "deb"]
+"#,
+    )
+    .unwrap();
+    assert!(validate_for(&bad_fmt, Platform::Macos).is_err());
+
+    // Zero-sized DMG window is rejected fail-fast.
+    let zero_dmg: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Studio"
+version = "1.0.0"
+
+[macos.dmg]
+window-size = { width = 0, height = 400 }
+"#,
+    )
+    .unwrap();
+    let err = validate_for(&zero_dmg, Platform::Macos).unwrap_err();
+    assert!(err.to_string().contains("non-zero"), "got: {err}");
+}

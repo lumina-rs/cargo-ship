@@ -11,7 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI/CD release workflow generation via `cargo ship ci github` (`.github/workflows/release.yml`) and `cargo ship ci gitlab` (`.gitlab-ci.yml`), plus the `cargo_ship::ci` library API (`CiProvider`, `CiOptions`, `CiResult`, `infer_platforms`, `render_workflow`, `write_workflow`), tailored to project config (target platforms, macOS universal binary targets, Linux `APPIMAGE_EXTRACT_AND_RUN`, Web Trunk/`wasm-bindgen` tooling, artifact staging, `SHA256SUMS.txt`, and signing/notarization secret docs).
 - `Cargo.toml` `[package.metadata.ship]` (and `[workspace.metadata.ship]`) configuration support as an alternative to standalone `Ship.toml`, inheriting `[package]` metadata (including `{ workspace = true }` inheritance) and inferring `binary-name` when omitted (`ShipConfig::load_from_cargo_toml`, `ShipConfig::load_optional_from_dir`, and automatic fallback in `ShipConfig::load_from_dir` / `ShipConfig::load`).
 - Desktop file associations (`[[file-associations]]`) and custom URL scheme / deep-link protocol handlers (`[[deep-link-protocols]]`) via `FileAssociation`, `DeepLinkProtocol`, and `BundleTypeRole`, mapped to Linux `.desktop` `MimeType=` (with trailing semicolon) and `Exec=... %F`/`%U`, macOS `Info.plist` (`CFBundleDocumentTypes` / `CFBundleURLTypes`), and Windows NSIS/WiX installers.
+- Per-platform macOS format selection (`[macos].formats`) and Apple Disk Image layout customization (`[macos.dmg]` via `DmgConfig`, `DmgPosition`, `DmgSize`: background image, window position/size, `.app` and `/Applications` icon coordinates).
+- Source icon file-size (50 MiB) and pre-decode header dimension (4096×4096) validation plus non-square source warnings in the icon generator.
 - `-d`/`--project-dir` flag on `cargo ship dry-run` for consistency with `build`, `init`, `doctor`, and `ci`.
+
+### Fixed
+- Scoped icon generation SHA-256 cache hashes per platform (`.hash-<platform>`) and required the full platform icon set before taking a cache hit, preventing stale cached icons when rebuilding another platform after updating the source PNG.
 
 ## [0.1.1] - 2026-12-18
 

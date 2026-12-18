@@ -9,6 +9,12 @@ use std::path::PathBuf;
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct MacosConfig {
+    /// Package formats to produce (e.g. `["app"]`, `["app", "dmg"]`).
+    ///
+    /// When set, this overrides `package.formats` for macOS builds.
+    #[serde(default)]
+    pub formats: Vec<String>,
+
     /// Minimum macOS version (e.g. "11.0").
     #[serde(default)]
     pub minimum_system_version: Option<String>,
@@ -32,6 +38,72 @@ pub struct MacosConfig {
     /// Team ID for notarization.
     #[serde(default)]
     pub team_id: Option<String>,
+
+    /// Apple Disk Image (`.dmg`) window and layout options (`[macos.dmg]`).
+    #[serde(default)]
+    pub dmg: Option<DmgConfig>,
+}
+
+/// 2D coordinate used in macOS `.dmg` layout settings (`[macos.dmg]`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DmgPosition {
+    /// Horizontal coordinate in points.
+    pub x: u32,
+    /// Vertical coordinate in points.
+    pub y: u32,
+}
+
+impl DmgPosition {
+    /// Create a new 2D point `(x, y)`.
+    pub fn new(x: u32, y: u32) -> Self {
+        Self { x, y }
+    }
+}
+
+/// 2D window dimensions used in macOS `.dmg` layout settings (`[macos.dmg]`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DmgSize {
+    /// Window width in points.
+    pub width: u32,
+    /// Window height in points.
+    pub height: u32,
+}
+
+impl DmgSize {
+    /// Create a new window size `(width, height)`.
+    pub fn new(width: u32, height: u32) -> Self {
+        Self { width, height }
+    }
+}
+
+/// Apple Disk Image (`.dmg`) customization options (`[macos.dmg]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DmgConfig {
+    /// Background image path (`png`, `jpg`, or `gif`), resolved relative to the project root.
+    #[serde(default)]
+    pub background: Option<PathBuf>,
+
+    /// Initial Finder window position on screen (`{ x = 400, y = 200 }`).
+    #[serde(default)]
+    pub window_position: Option<DmgPosition>,
+
+    /// Finder window dimensions (`{ width = 660, height = 400 }`).
+    #[serde(default)]
+    pub window_size: Option<DmgSize>,
+
+    /// Application `.app` icon coordinates inside the DMG window.
+    #[serde(default)]
+    pub app_position: Option<DmgPosition>,
+
+    /// `/Applications` symlink folder icon coordinates inside the DMG window.
+    #[serde(default)]
+    pub application_folder_position: Option<DmgPosition>,
 }
 
 /// Windows-specific configuration.

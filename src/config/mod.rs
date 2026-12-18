@@ -20,8 +20,8 @@ pub use hooks::{
     HookStage, HooksConfig, PlatformHooks, validate_all_hook_paths, validate_hook_path,
 };
 pub use platform::{
-    AppImageConfig, DebConfig, LinuxConfig, MacosConfig, NsisConfig, PacmanConfig,
-    PortableExeConfig, WebConfig, WindowsConfig, WixConfig,
+    AppImageConfig, DebConfig, DmgConfig, DmgPosition, DmgSize, LinuxConfig, MacosConfig,
+    NsisConfig, PacmanConfig, PortableExeConfig, WebConfig, WindowsConfig, WixConfig,
 };
 pub use validate::{ConfigWarning, validate_config};
 
@@ -457,9 +457,10 @@ impl ShipConfig {
     /// produces, rather than silently building nothing.
     pub fn formats_for(&self, platform: Platform) -> Result<Vec<String>, ShipError> {
         let platform_formats = match platform {
+            Platform::Macos => self.macos.as_ref().map(|m| &m.formats),
             Platform::Linux => self.linux.as_ref().map(|l| &l.formats),
             Platform::Windows => self.windows.as_ref().map(|w| &w.formats),
-            _ => None,
+            Platform::Web => None,
         };
 
         // An explicit per-platform list must be entirely valid for that

@@ -220,6 +220,18 @@ pub(crate) fn validate_for(config: &ShipConfig, platform: Platform) -> Result<()
             parse_nsis_install_mode(mode)?;
         }
     }
+    if platform == Platform::Macos
+        && let Some(dmg) = config.macos.as_ref().and_then(|m| m.dmg.as_ref())
+        && let Some(size) = dmg.window_size
+        && (size.width == 0 || size.height == 0)
+    {
+        return Err(ShipError::Config {
+            message: format!(
+                "[macos.dmg] window-size must have non-zero width and height (got {}x{})",
+                size.width, size.height
+            ),
+        });
+    }
     category_for(config, platform)?;
     config.validate_associations()?;
     Ok(())

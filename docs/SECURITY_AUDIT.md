@@ -145,7 +145,7 @@ Hook execution and tool invocation are the highest-risk features in cargo-ship. 
 
 ### H1. Implement hook executor with `std::process::Command`, not shell string formatting
 
-- [ ] **Fix:** When implementing `src/pipeline.rs` hook execution.
+- [x] **Fix:** Implemented in `src/hooks.rs` + `src/process.rs` (`tool_command("sh").args(["-c", command])` with `.envs(&env.vars)` and `Stdio::null()`).
 
 ```rust
 // CORRECT: Arguments passed safely, no shell injection
@@ -179,7 +179,7 @@ Hooks that hang will block the entire pipeline. Use `child.wait_timeout()` or sp
 
 ### H4. Safe tool invocation for external programs
 
-- [ ] **Fix:** When implementing Phase 2 (compilation) and Phase 4 (bundling).
+- [x] **Fix:** Implemented across `src/compile.rs`, `src/icons.rs`, `src/web/`, `src/windows/`, and `src/process.rs` (`which` discovery via `tool_env`, `Command` args without shell formatting, `Stdio::null()`, streamed output capture, exit code checks).
 
 External tools (`cargo`, `lipo`, `codesign`, `notarytool`, `signtool`, `trunk`, `wasm-opt`):
 1. Discover with `which` crate (already a dependency) — return `ShipError::ToolNotFound` if missing
@@ -221,7 +221,7 @@ Returns `Vec<ConfigWarning>` when credentials are found in Ship.toml instead of 
 
 ### V1. Validate image inputs before processing
 
-- [ ] **Fix:** When implementing Phase 3 (icon generation).
+- [x] **Fix:** Implemented in `src/icons.rs` (`validate_icon_source`: regular-file check, 50 MiB file-size cap, and pre-decode header dimension check `1..=4096` via `ImageReader::into_dimensions()` before allocating pixel buffers).
 
 The `image` crate parses untrusted PNG files. Before passing to `image`:
 1. Check file exists and is readable
@@ -249,7 +249,7 @@ Asset globs from `[assets].files` in config must resolve within the project:
 
 ### V3. Validate template context for CI generation
 
-- [ ] **Fix:** When implementing Phase 7 (CI generation).
+- [x] **Fix:** Implemented in `src/ci/` using structured pure-Rust YAML rendering (no template engine), strict semver validation on `cargo_ship_version`, slug sanitization for archive/URL names, and automated YAML parser verification in `src/ci/tests.rs`.
 
 `minijinja` templates generate CI workflow files. If template context includes user-supplied strings, ensure they're properly escaped for YAML output. `minijinja` has auto-escaping for HTML — verify it's configured for YAML as well, or manually escape values.
 

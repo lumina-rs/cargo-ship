@@ -114,12 +114,20 @@ source = "assets/icon-1024.png"
 # ico = "assets/icon.ico"
 
 [macos]
+# Overrides package.formats for macOS builds
+formats = ["app", "dmg"]
 minimum-system-version = "12.0"
 category = "public.app-category.developer-tools"
 # Code signing (prefer SHIP_* env vars in CI; set to "-" for ad-hoc signing)
 # signing-identity = "Developer ID Application: Name (TEAMID)"
 # apple-id = "you@example.com"
 # team-id = "TEAMID"
+
+[macos.dmg]
+# background = "assets/dmg-bg.png"
+window-size = { width = 660, height = 400 }
+app-position = { x = 180, y = 170 }
+application-folder-position = { x = 480, y = 170 }
 
 [windows]
 # Overrides package.formats for Windows builds ("exe" = portable, "nsis", "wix")

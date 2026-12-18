@@ -87,6 +87,7 @@ pub(crate) fn build_packager_config(
 
     if platform == Platform::Macos {
         packager_config.macos = Some(build_macos_config(config));
+        packager_config.dmg = build_dmg_config(config, project_dir);
     }
 
     if platform == Platform::Linux {
@@ -260,6 +261,33 @@ fn build_macos_config(config: &ShipConfig) -> cargo_packager::config::MacOsConfi
     }
 
     macos
+}
+
+fn build_dmg_config(
+    config: &ShipConfig,
+    project_dir: &Path,
+) -> Option<cargo_packager::config::DmgConfig> {
+    let cfg = config.macos.as_ref()?.dmg.as_ref()?;
+    let mut dmg = cargo_packager::config::DmgConfig::new();
+    if let Some(ref bg) = cfg.background {
+        dmg = dmg.background(resolve_project_path(project_dir, bg));
+    }
+    if let Some(pos) = cfg.window_position {
+        dmg = dmg.window_position(cargo_packager::config::Position { x: pos.x, y: pos.y });
+    }
+    if let Some(size) = cfg.window_size {
+        dmg = dmg.window_size(cargo_packager::config::Size {
+            width: size.width,
+            height: size.height,
+        });
+    }
+    if let Some(pos) = cfg.app_position {
+        dmg = dmg.app_position(cargo_packager::config::Position { x: pos.x, y: pos.y });
+    }
+    if let Some(pos) = cfg.application_folder_position {
+        dmg = dmg.app_folder_position(cargo_packager::config::Position { x: pos.x, y: pos.y });
+    }
+    Some(dmg)
 }
 
 fn resolve_optional_path(project_dir: &Path, path: Option<&PathBuf>) -> Option<PathBuf> {

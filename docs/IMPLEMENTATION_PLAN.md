@@ -112,12 +112,12 @@ compile ──▶ [post-compile] ──▶ icons ──▶ [pre-bundle] ──�
 - [x] **Web**: Generate 192px + 512px PNGs for PWA manifest, 32px favicon
 - [x] **Passthrough**: Skip generation if pre-built `.icns`/`.ico` files are specified in config
 - [x] **Optional icons**: Unset `icons.source` emits `PipelineEvent::Warning` and bundles without an icon (explicit missing paths still error)
-- [x] **Caching**: Hash source PNG with SHA-256; skip regeneration if unchanged (stored in `<target-dir>/ship-icons/.hash`)
+- [x] **Caching**: Hash source PNG with SHA-256 per platform; skip regeneration only if unchanged and complete (stored in `<target-dir>/ship-icons/.hash-<platform>`)
 - [x] **Integration**: Pass generated icon paths into `cargo_packager::Config.icons`
 
 ### Remaining work
-- [ ] **Tests**: Verify output dimensions, format correctness, cache behavior (currently no dedicated unit tests for icon generation)
-- [ ] **Input validation**: File size limits, dimension checks on source PNG (see SECURITY_AUDIT.md V1)
+- [x] **Tests**: Verify output dimensions (Linux hicolor, Web, Windows `.ico`, macOS `.icns`), passthrough, per-platform cache hit/invalidation, and V1 bounds (`src/icons.rs`)
+- [x] **Input validation**: File size limit (50 MiB), pre-decode header dimension cap (4096×4096), and non-square warning on source PNG (SECURITY_AUDIT.md V1)
 
 ## Phase 4: Desktop Bundling (via cargo-packager)
 **Status**: Phase 4.1 complete, 4.2–4.4 partial
@@ -136,7 +136,7 @@ This phase is primarily **integration code** — constructing `cargo_packager::C
 
 ### Remaining work
 - [ ] **Entitlements**: Generate default hardened-runtime entitlements if not user-provided
-- [ ] **DMG customization**: Wire `DmgConfig` (background image, icon positions) from Ship.toml
+- [x] **DMG customization**: Wire `DmgConfig` (`[macos.dmg]`: background image, window size/position, app & `/Applications` icon positions) and `[macos].formats` from Ship.toml
 
 ### Phase 4.2: Windows Distribution
 **Status**: Complete — portable `.exe` verified end-to-end on Windows; NSIS/WiX config and signing mapped
