@@ -80,6 +80,10 @@ If your change affects what the README documents about `Ship.toml`, note that
 `tests/readme_config_test.rs` checks the documented config against the real types —
 update both together.
 
+You don't need to edit `CHANGELOG.md` in your PR (concurrent PRs conflict on it);
+summarize any user-visible change in your PR description and a maintainer will update
+`## [Unreleased]` on merge.
+
 ## Reporting Vulnerabilities
 
 If you find a security issue, please report it privately via GitHub Security Advisories
