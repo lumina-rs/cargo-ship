@@ -3,6 +3,7 @@
 **Every platform. One command.**
 
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE-MIT)
+[![Rust Version](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org/)
 
 ---
 
@@ -54,12 +55,14 @@ If `cargo-packager` alone covers your needs, use it directly — it's excellent.
 - **Linux (`.deb`, AppImage, pacman):** verified end-to-end (pure-Rust `.deb` packaging, hicolor icons, `.desktop` entry with `StartupNotify=true`, AppImage with automatic `AppRun` `0755` permission fixup).
 - **macOS (`.app`, `.dmg`, universal binary):** `.app` bundling (including spaced display names via `binary-name` and optional icons) verified end-to-end; `.dmg`, `lipo`, codesigning, and Apple ID notarization credentials are wired through `cargo-packager`.
 - **Windows (portable `.exe`, NSIS, WiX MSI):** portable `.exe` verified end-to-end on Windows (stages `<Product>.exe` under `target/ship/`, embeds multi-res `.ico`, PerMonitorV2 DPI-aware + UTF-8 manifest, and `VS_VERSION_INFO` in pure Rust via `editpe`, and supports `signtool.exe` / `.pfx` / custom `sign-command`). NSIS (`[windows.nsis]`) and WiX (`[windows.wix]`) config mapping and automatic `.ico` installer icon wiring are wired through `cargo-packager`.
-- **Web (WASM / PWA):** implemented (`src/web.rs`) — auto-detects Trunk (`data-trunk` in `index.html`) or runs `cargo build --target wasm32-unknown-unknown` + `wasm-bindgen` + optional `wasm-opt -Oz`, copies web icons, writes `manifest.json`, and optionally emits a cache-first `sw.js`.
+- **Web (WASM / PWA):** implemented (`src/web/`) — auto-detects Trunk (`data-trunk` in `index.html`) or runs `cargo build --target wasm32-unknown-unknown` + `wasm-bindgen` + optional `wasm-opt -Oz`, copies web icons, writes `manifest.json`, and optionally emits a cache-first `sw.js`.
 
 ## Quick Start
 
 ```bash
 cargo install cargo-ship-cli
+# Optional MCP server binary (`cargo-ship-mcp`):
+# cargo install cargo-ship-cli --features mcp
 ```
 
 Check which targets your current machine can build:
@@ -237,7 +240,12 @@ post-bundle = ["scripts\\windows-fixup.ps1"]
 
 ## Library API
 
-GUI tools and build orchestrators can embed `cargo_ship` directly without writing a `Ship.toml`:
+GUI tools and build orchestrators can embed `cargo_ship` directly without writing a `Ship.toml` (disable default features to avoid pulling `clap` / `env_logger`):
+
+```toml
+[dependencies]
+cargo-ship = { package = "cargo-ship-cli", version = "0.1", default-features = false }
+```
 
 ```rust,no_run
 use cargo_ship::config::{Platform, ShipConfig};
@@ -277,10 +285,18 @@ for artifact in outputs {
 
 Signing and notarization credentials should be supplied via environment variables rather than committed to `Ship.toml` (env vars override config values, and `validate_config` warns if signing fields are set in `Ship.toml`):
 
+**macOS:**
 - `SHIP_MACOS_SIGNING_IDENTITY`
 - `SHIP_APPLE_ID`
 - `SHIP_APPLE_TEAM_ID`
 - `SHIP_APPLE_PASSWORD`
+
+**Windows:**
+- `SHIP_WINDOWS_CERTIFICATE_PATH`
+- `SHIP_WINDOWS_CERTIFICATE_PASSWORD`
+- `SHIP_WINDOWS_CERTIFICATE_THUMBPRINT`
+- `SHIP_WINDOWS_TIMESTAMP_URL`
+- `SHIP_WINDOWS_SIGN_COMMAND`
 
 ```yaml
 jobs:
@@ -313,19 +329,21 @@ jobs:
 ```
 cargo-ship
     │
-    ├── src/config.rs      Ship.toml types, strict parsing, hook env & validation
+    ├── src/config/        Ship.toml types, strict parsing, hook env & validation
+    ├── src/error.rs       Typed pipeline and configuration errors
     ├── src/process.rs     Streaming subprocess runner + CancelToken
     ├── src/preflight.rs   Host OS / rustup target / tool capability checks
     ├── src/compile.rs     cargo build orchestration, macOS universal binary (lipo)
     ├── src/icons.rs       Optional PNG → .icns / .ico / hicolor generation + SHA-256 cache
-    ├── src/bundler.rs     ShipConfig → cargo-packager::Config mapping + packaging
-    ├── src/windows.rs     Portable Windows .exe, PE resource embedding (editpe) & signtool
-    ├── src/web.rs         WASM/PWA pipeline (Trunk or wasm-bindgen, wasm-opt, manifest.json, sw.js)
+    ├── src/bundler/       ShipConfig → cargo-packager::Config mapping + packaging
+    ├── src/windows/       Portable Windows .exe, PE resource embedding (editpe) & signtool
+    ├── src/web/           WASM/PWA pipeline (Trunk or wasm-bindgen, wasm-opt, manifest.json, sw.js)
     ├── src/hooks.rs       Stage-transition hook executor
     ├── src/init.rs        Ship.toml scaffolding from Cargo.toml
-    ├── src/pipeline.rs    ShipPipeline orchestrator, events, dry_run, outputs
+    ├── src/pipeline/      ShipPipeline orchestrator, events, dry_run, outputs
     ├── src/main.rs        CLI (`cargo ship build | dry-run | init | doctor`)
-    └── src/mcp/           Optional MCP server (`--features mcp`)
+    ├── src/bin/cargo_ship_mcp.rs  Optional MCP server binary (`cargo-ship-mcp`, `--features mcp`)
+    └── src/mcp/           MCP server implementation (`--features mcp`)
 ```
 
 ## Contributing
