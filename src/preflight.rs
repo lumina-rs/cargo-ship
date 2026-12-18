@@ -7,10 +7,10 @@
 
 use crate::compile;
 use crate::config::{Platform, ShipConfig, env_non_empty};
+use crate::tool_env::ToolEnv;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
-use std::process::Command;
 
 pub use crate::compile::release_profile_warning;
 
@@ -128,22 +128,24 @@ struct HostProbe<'a> {
 
 impl HostProbe<'static> {
     fn detect() -> Self {
+        let env = crate::tool_env::refresh();
+        let installed_targets = query_rustup_targets(&env);
         Self {
             host: Platform::host(),
-            installed_targets: query_rustup_targets(),
-            has_tool: Box::new(|name| {
+            installed_targets,
+            has_tool: Box::new(move |name| {
                 if name == "signtool" {
                     crate::windows::find_signtool().is_some()
                 } else {
-                    which::which(name).is_ok()
+                    env.which(name).is_some()
                 }
             }),
         }
     }
 }
 
-fn query_rustup_targets() -> Option<BTreeSet<String>> {
-    let mut cmd = Command::new("rustup");
+fn query_rustup_targets(env: &ToolEnv) -> Option<BTreeSet<String>> {
+    let mut cmd = env.command("rustup");
     cmd.args(["target", "list", "--installed"]);
     crate::process::suppress_console_window(&mut cmd);
     let output = cmd.output().ok()?;

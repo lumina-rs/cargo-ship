@@ -23,9 +23,9 @@ use crate::compile;
 use crate::config::{ShipConfig, WebConfig};
 use crate::error::ShipError;
 use crate::process::{CancelToken, ProgressCallback, emit_output, emit_warning, run_checked};
+use crate::tool_env::{tool_command, which_tool};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Target triple used for WebAssembly builds.
 pub(crate) const WASM_TARGET_TRIPLE: &str = "wasm32-unknown-unknown";
@@ -166,7 +166,7 @@ fn compile_with_trunk(
     progress: &Option<ProgressCallback>,
     cancel: Option<&CancelToken>,
 ) -> Result<(), ShipError> {
-    let trunk_path = which::which("trunk").map_err(|_| ShipError::ToolNotFound {
+    let trunk_path = which_tool("trunk").ok_or_else(|| ShipError::ToolNotFound {
         tool: "trunk".into(),
         hint: "Install Trunk: cargo install trunk".into(),
     })?;
@@ -185,7 +185,7 @@ fn compile_with_trunk(
     emit_output(progress, "Building WASM bundle with trunk");
 
     let args = trunk_build_args(config, &dist_arg);
-    let mut cmd = Command::new(trunk_path);
+    let mut cmd = tool_command(trunk_path);
     cmd.args(&args).current_dir(project_dir);
 
     run_checked(
@@ -208,7 +208,7 @@ fn compile_manual(
     emit_output(progress, format!("Compiling for {WASM_TARGET_TRIPLE}"));
 
     let cargo_args = compile::cargo_build_args(config, WASM_TARGET_TRIPLE, false);
-    let mut cargo_cmd = Command::new("cargo");
+    let mut cargo_cmd = tool_command("cargo");
     cargo_cmd.args(&cargo_args).current_dir(project_dir);
 
     run_checked(
@@ -240,7 +240,7 @@ fn compile_manual(
         });
     }
 
-    let bindgen_path = which::which("wasm-bindgen").map_err(|_| ShipError::ToolNotFound {
+    let bindgen_path = which_tool("wasm-bindgen").ok_or_else(|| ShipError::ToolNotFound {
         tool: "wasm-bindgen".into(),
         hint: "Install wasm-bindgen-cli: cargo install wasm-bindgen-cli".into(),
     })?;
@@ -249,7 +249,7 @@ fn compile_manual(
 
     emit_output(progress, "Generating JS bindings with wasm-bindgen");
 
-    let mut bindgen_cmd = Command::new(bindgen_path);
+    let mut bindgen_cmd = tool_command(bindgen_path);
     bindgen_cmd
         .args(["--target", "web", "--out-dir"])
         .arg(out_dir)
@@ -287,10 +287,10 @@ fn run_wasm_opt(
     cancel: Option<&CancelToken>,
 ) -> Result<(), ShipError> {
     let bg_wasm = out_dir.join(format!("{stem}_bg.wasm"));
-    if let Ok(wasm_opt_path) = which::which("wasm-opt") {
+    if let Some(wasm_opt_path) = which_tool("wasm-opt") {
         if bg_wasm.is_file() {
             emit_output(progress, "Optimizing WASM binary with wasm-opt -Oz");
-            let mut opt_cmd = Command::new(wasm_opt_path);
+            let mut opt_cmd = tool_command(wasm_opt_path);
             // Stripped Rust WASM binaries (strip = "symbols") drop the
             // `target_features` custom section; pass Rust's default wasm32
             // features explicitly so wasm-opt validates them.

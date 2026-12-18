@@ -30,5 +30,6 @@ pub mod mcp;
 pub mod pipeline;
 pub mod preflight;
 pub(crate) mod process;
+pub(crate) mod tool_env;
 pub(crate) mod web;
 pub(crate) mod windows;

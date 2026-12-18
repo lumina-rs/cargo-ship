@@ -6,6 +6,7 @@ use crate::error::ShipError;
 use crate::process::{
     CancelToken, ProgressCallback, RunOutcome, emit_output, emit_warning, run_streaming,
 };
+use crate::tool_env::{tool_command, which_tool};
 use image::DynamicImage;
 use image::imageops::FilterType;
 use sha2::{Digest, Sha256};
@@ -160,8 +161,8 @@ fn generate_macos_icons(
 
     // Try iconutil to produce .icns
     let icns_path = cache_dir.join("AppIcon.icns");
-    if let Ok(iconutil) = which::which("iconutil") {
-        let mut cmd = std::process::Command::new(iconutil);
+    if let Some(iconutil) = which_tool("iconutil") {
+        let mut cmd = tool_command(iconutil);
         cmd.args(["--convert", "icns", "--output"])
             .arg(&icns_path)
             .arg(&iconset_dir);

@@ -3,8 +3,8 @@
 use crate::config::{Platform, ShipConfig};
 use crate::error::ShipError;
 use crate::process::{CancelToken, ProgressCallback, emit_output, emit_warning, run_checked};
+use crate::tool_env::{tool_command, which_tool};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Result of the compilation stage.
 #[derive(Debug, Clone)]
@@ -208,7 +208,7 @@ fn compile_single(
     emit_output(progress, format!("Compiling for {triple}"));
 
     let args = cargo_build_args(config, triple, true);
-    let mut cmd = Command::new("cargo");
+    let mut cmd = tool_command("cargo");
     cmd.args(&args).current_dir(project_dir);
 
     run_checked(
@@ -265,12 +265,12 @@ fn compile_universal(
 
     emit_output(progress, "Creating universal binary with lipo");
 
-    let lipo_path = which::which("lipo").map_err(|_| ShipError::ToolNotFound {
+    let lipo_path = which_tool("lipo").ok_or_else(|| ShipError::ToolNotFound {
         tool: "lipo".into(),
         hint: "lipo is part of Xcode Command Line Tools: xcode-select --install".into(),
     })?;
 
-    let mut cmd = Command::new(lipo_path);
+    let mut cmd = tool_command(lipo_path);
     cmd.args(["-create", "-output"])
         .arg(&universal_path)
         .arg(&arm64)

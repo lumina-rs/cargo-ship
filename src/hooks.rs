@@ -4,8 +4,8 @@ use crate::config::{HookEnv, HookStage, HooksConfig, Platform};
 use crate::error::ShipError;
 use crate::pipeline::PipelineEvent;
 use crate::process::{CancelToken, ProgressCallback, RunOutcome, run_streaming};
+use crate::tool_env::tool_command;
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 /// Execute all hooks for a given stage with optional cooperative cancellation.
@@ -73,11 +73,11 @@ fn execute_hook(
     cancel: Option<&CancelToken>,
 ) -> Result<(i32, String), ShipError> {
     let mut cmd = if cfg!(target_os = "windows") {
-        let mut c = Command::new("cmd");
+        let mut c = tool_command("cmd");
         c.args(["/C", command]);
         c
     } else {
-        let mut c = Command::new("sh");
+        let mut c = tool_command("sh");
         c.args(["-c", command]);
         c
     };

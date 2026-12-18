@@ -2,11 +2,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::config::{WindowsConfig, env_non_empty, resolve_project_path};
 use crate::error::ShipError;
 use crate::process::{CancelToken, ProgressCallback, emit_output, run_checked};
+use crate::tool_env::{tool_command, which_tool};
 
 /// Resolved Windows signing configuration combining `Ship.toml` and `SHIP_WINDOWS_*` env vars.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,7 +144,7 @@ pub(super) fn build_signtool_args(
 /// Locate `signtool.exe` on `PATH` or inside an installed Windows 10/11 SDK
 /// directory (`%ProgramFiles(x86)%\Windows Kits\10\bin\<version>\<arch>\signtool.exe`).
 pub(crate) fn find_signtool() -> Option<PathBuf> {
-    if let Ok(found) = which::which("signtool").or_else(|_| which::which("signtool.exe")) {
+    if let Some(found) = which_tool("signtool").or_else(|| which_tool("signtool.exe")) {
         return Some(found);
     }
 
@@ -231,7 +231,7 @@ pub(crate) fn sign_artifact(
                 message: "windows sign-command cannot be empty".into(),
             });
         };
-        let mut cmd = Command::new(program);
+        let mut cmd = tool_command(program);
         for part in parts {
             if part == "%1" {
                 cmd.arg(artifact_path);
@@ -268,7 +268,7 @@ pub(crate) fn sign_artifact(
         format!("Signing {} with signtool.exe", artifact_path.display()),
     );
 
-    let mut cmd = Command::new(signtool);
+    let mut cmd = tool_command(signtool);
     cmd.args(&args);
     run_checked(
         &mut cmd,
