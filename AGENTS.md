@@ -68,3 +68,12 @@ Keep `CHANGELOG.md` `## [Unreleased]` current: every user-visible feature, fix,
 or breaking change gets a bullet under `## [Unreleased]` (`### Breaking`,
 `### Added`, `### Changed`, or `### Fixed`) in the same commit. Skip purely
 internal chores, CI tweaks, and refactors.
+
+Keep documentation in sync as part of the same task (never wait to be asked):
+- **Rustdoc & README:** update rustdoc, CLI `--help` text, and `README.md`
+  whenever commands, config fields, `doctor` checks, or platform targets
+  change.
+- **Website (`../lumina-website`):** when user-facing packaging/signing/publish
+  workflows change, update `docs-src/builder/distribute.md` in
+  `../lumina-website` and run `./build.sh docs`. Skip internal refactors and
+  narrow bugfixes.
