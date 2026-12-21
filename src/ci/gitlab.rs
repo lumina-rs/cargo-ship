@@ -72,7 +72,11 @@ fn write_header(out: &mut String, spec: &WorkflowSpec) {
                  #   SHIP_MACOS_SIGNING_IDENTITY\n\
                  #   SHIP_APPLE_ID\n\
                  #   SHIP_APPLE_TEAM_ID\n\
-                 #   SHIP_APPLE_PASSWORD\n",
+                 #   SHIP_APPLE_PASSWORD\n\
+                 #   # Or App Store Connect API Key notarization:\n\
+                 #   SHIP_APPLE_API_KEY_PATH\n\
+                 #   SHIP_APPLE_API_KEY_ID\n\
+                 #   SHIP_APPLE_API_ISSUER\n",
             );
         }
         if spec.has(Platform::Windows) {

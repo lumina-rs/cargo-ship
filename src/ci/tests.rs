@@ -287,3 +287,208 @@ fn invalid_ship_version_is_rejected() {
     opts.cargo_ship_version = Some("--locked".into());
     assert!(render_workflow(CiProvider::GitLab, None, &opts).is_err());
 }
+
+/// Syntax-check rendered Ruby code via `/usr/bin/ruby -c` when Ruby is installed.
+fn assert_valid_ruby(ruby_code: &str) {
+    let mut cmd = Command::new("ruby");
+    cmd.args(["-c", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    let Ok(mut child) = cmd.spawn() else {
+        return;
+    };
+    use std::io::Write;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(ruby_code.as_bytes())
+            .expect("write ruby stdin");
+    }
+    let output = child.wait_with_output().expect("wait for ruby -c");
+    assert!(
+        output.status.success(),
+        "generated Ruby cask failed syntax check:\nstderr: {}\n---\n{ruby_code}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn github_workflow_emits_macos_ephemeral_keychain_api_key_and_cleanup() {
+    let yaml = render_workflow(CiProvider::GitHub, None, &CiOptions::default()).unwrap();
+    assert_valid_yaml(&yaml);
+
+    // Ephemeral keychain import + API key decode + always() cleanup.
+    assert!(yaml.contains("MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}"));
+    assert!(yaml.contains("if: matrix.platform == 'macos' && env.MACOS_CERTIFICATE_BASE64 != ''"));
+    assert!(yaml.contains("MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}"));
+    assert!(yaml.contains("security create-keychain"));
+    assert!(yaml.contains("security import"));
+    assert!(yaml.contains("security set-key-partition-list"));
+    assert!(yaml.contains("APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}"));
+    assert!(yaml.contains("if: matrix.platform == 'macos' && env.APPLE_API_KEY_BASE64 != ''"));
+    assert!(yaml.contains("SHIP_APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}"));
+    assert!(yaml.contains("SHIP_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}"));
+    assert!(yaml.contains("SHIP_APPLE_API_KEY_PATH:"));
+    assert!(yaml.contains("if: always() && matrix.platform == 'macos'"));
+    assert!(yaml.contains("security delete-keychain"));
+
+    // Omitting macOS from platforms omits the keychain steps and secrets.
+    let linux_only = CiOptions {
+        platforms: vec![Platform::Linux],
+        ..Default::default()
+    };
+    let linux_yaml = render_workflow(CiProvider::GitHub, None, &linux_only).unwrap();
+    assert_valid_yaml(&linux_yaml);
+    assert!(!linux_yaml.contains("MACOS_CERTIFICATE_BASE64"));
+    assert!(!linux_yaml.contains("security create-keychain"));
+}
+
+#[test]
+fn render_homebrew_cask_produces_valid_ruby_with_spaced_names_and_escaping() {
+    let sha = "a".repeat(64);
+    let spec = HomebrewCaskSpec::new(
+        "order-history",
+        "1.2.3",
+        &sha,
+        "https://github.com/acme/order-history/releases/download/v#{version}/Order.History_#{version}_aarch64.dmg",
+        "Order History.app",
+    )
+    .name("Order \"History\" \\ #{evil}")
+    .desc("Inspect $orders & #@vars safely")
+    .homepage("https://example.com/order-history");
+
+    let rb = render_homebrew_cask(&spec).expect("render cask");
+    assert_valid_ruby(&rb);
+
+    assert!(rb.contains("cask \"order-history\" do"));
+    assert!(rb.contains("version \"1.2.3\""));
+    assert!(rb.contains(&format!("sha256 \"{sha}\"")));
+    // `#{version}` stays interpolated in URL, while `#{evil}` and `#@vars` are escaped.
+    assert!(rb.contains("v#{version}/Order.History_#{version}_aarch64.dmg"));
+    assert!(rb.contains("name \"Order \\\"History\\\" \\\\ \\#{evil}\""));
+    assert!(rb.contains("desc \"Inspect $orders & \\#@vars safely\""));
+    assert!(rb.contains("app \"Order History.app\""));
+
+    // `:no_check` is supported; invalid sha256 / token / app bundle are rejected.
+    let no_check = HomebrewCaskSpec::new(
+        "demo",
+        "0.1.0",
+        ":no_check",
+        "https://example.com/demo.dmg",
+        "Demo.app",
+    );
+    let no_check_rb = render_homebrew_cask(&no_check).expect("render :no_check cask");
+    assert_valid_ruby(&no_check_rb);
+    assert!(no_check_rb.contains("sha256 :no_check"));
+
+    let bad_sha = HomebrewCaskSpec::new("demo", "0.1.0", "not-hex", "https://x/d.dmg", "Demo.app");
+    assert!(render_homebrew_cask(&bad_sha).is_err());
+
+    let bad_token =
+        HomebrewCaskSpec::new("Bad_Token", "0.1.0", &sha, "https://x/d.dmg", "Demo.app");
+    assert!(render_homebrew_cask(&bad_token).is_err());
+
+    let bad_app = HomebrewCaskSpec::new("demo", "0.1.0", &sha, "https://x/d.dmg", "Demo");
+    assert!(render_homebrew_cask(&bad_app).is_err());
+}
+
+#[test]
+fn homebrew_cask_spec_from_config_uses_distribute_homebrew_overrides() {
+    let cfg: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Order History"
+binary-name = "order-history"
+version = "0.5.0"
+description = "Inspect orders"
+homepage = "https://example.com"
+
+[distribute.homebrew]
+tap = "acme/homebrew-tap"
+token = "order-hist"
+cask-name = "Order History Pro"
+"#,
+    )
+    .unwrap();
+
+    let sha = "0123456789abcdef".repeat(4);
+    let spec = HomebrewCaskSpec::from_config(
+        &cfg,
+        "https://github.com/acme/order-history/releases/download/v#{version}/Order.History.dmg",
+        &sha,
+    );
+    assert_eq!(spec.token, "order-hist");
+    assert_eq!(spec.name, "Order History Pro");
+    assert_eq!(spec.app_bundle, "Order History.app");
+    let rb = render_homebrew_cask(&spec).unwrap();
+    assert_valid_ruby(&rb);
+}
+
+#[test]
+fn github_workflow_emits_homebrew_job_only_when_configured_and_dmg_produced() {
+    let cfg: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Order History"
+binary-name = "order-history"
+version = "1.0.0"
+description = "Order viewer"
+homepage = "https://example.com/order-history"
+formats = ["app", "dmg", "deb"]
+
+[distribute.homebrew]
+tap = "acme/homebrew-tap"
+commit-message = "chore(cask): update {token} to {version}"
+"#,
+    )
+    .unwrap();
+
+    let yaml = render_workflow(CiProvider::GitHub, Some(&cfg), &CiOptions::default()).unwrap();
+    assert_valid_yaml(&yaml);
+
+    assert!(yaml.contains("HOMEBREW_TAP_TOKEN"));
+    assert!(yaml.contains("homebrew:\n    name: Publish Homebrew Cask"));
+    assert!(yaml.contains("needs: [release]"));
+    assert!(yaml.contains("repository: acme/homebrew-tap"));
+    assert!(yaml.contains("Casks/order-history.rb"));
+    assert!(yaml.contains("cask \"order-history\" do"));
+    assert!(yaml.contains("app \"Order History.app\""));
+    assert!(yaml.contains("git commit -m \"chore(cask): update order-history to ${VERSION}\""));
+
+    // `--homebrew-tap` CLI option overrides `[distribute.homebrew].tap`.
+    let override_opts = CiOptions {
+        homebrew_tap: Some("other-org/homebrew-tools".into()),
+        ..Default::default()
+    };
+    let overridden = render_workflow(CiProvider::GitHub, Some(&cfg), &override_opts).unwrap();
+    assert_valid_yaml(&overridden);
+    assert!(overridden.contains("repository: other-org/homebrew-tools"));
+
+    // When macOS only produces `.app` (no `.dmg`), the homebrew job is omitted.
+    let app_only: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Order History"
+version = "1.0.0"
+
+[macos]
+formats = ["app"]
+
+[distribute.homebrew]
+tap = "acme/homebrew-tap"
+"#,
+    )
+    .unwrap();
+    let no_dmg_yaml =
+        render_workflow(CiProvider::GitHub, Some(&app_only), &CiOptions::default()).unwrap();
+    assert_valid_yaml(&no_dmg_yaml);
+    assert!(!no_dmg_yaml.contains("Publish Homebrew Cask"));
+
+    // Invalid tap slug is rejected cleanly.
+    let bad_opts = CiOptions {
+        homebrew_tap: Some("not-a-valid-tap".into()),
+        ..Default::default()
+    };
+    assert!(render_workflow(CiProvider::GitHub, None, &bad_opts).is_err());
+}

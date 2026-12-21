@@ -353,7 +353,7 @@ fn compile_web_respects_pre_cancelled_token() {
     let token = CancelToken::new();
     token.cancel();
 
-    let err = compile_web(&cfg, Path::new("."), &None, Some(&token)).unwrap_err();
+    let err = compile_web(&cfg, Path::new("."), None, &None, Some(&token)).unwrap_err();
     assert!(matches!(err, ShipError::Cancelled));
 }
 

@@ -75,12 +75,14 @@ pub(crate) fn detect_mode(project_dir: &Path, web: Option<&WebConfig>) -> WebBui
 }
 
 /// Output directory where the Web/WASM distribution bundle is written:
-/// `<target-dir>/ship/web`.
-pub(crate) fn output_dir(project_dir: &Path) -> PathBuf {
-    compile::target_dir(project_dir).join("ship").join("web")
+/// `<out_dir>/web` when `out_dir_override` is set, otherwise `<target-dir>/ship/web`.
+pub(crate) fn output_dir(project_dir: &Path, out_dir_override: Option<&Path>) -> PathBuf {
+    out_dir_override
+        .map(|d| d.join("web"))
+        .unwrap_or_else(|| compile::target_dir(project_dir).join("ship").join("web"))
 }
 
-/// Compile the project for WebAssembly into `<target-dir>/ship/web`.
+/// Compile the project for WebAssembly into `<out_dir>/web` (or `<target-dir>/ship/web`).
 ///
 /// Honors cooperative cancellation via `cancel`, streams subprocess stdout/stderr
 /// through `progress`, and emits non-fatal warnings when `Cargo.toml` lacks a
@@ -88,6 +90,7 @@ pub(crate) fn output_dir(project_dir: &Path) -> PathBuf {
 pub(crate) fn compile_web(
     config: &ShipConfig,
     project_dir: &Path,
+    out_dir_override: Option<&Path>,
     progress: &Option<ProgressCallback>,
     cancel: Option<&CancelToken>,
 ) -> Result<WebCompileOutput, ShipError> {
@@ -113,7 +116,7 @@ pub(crate) fn compile_web(
     }
 
     let mode = detect_mode(project_dir, config.web.as_ref());
-    let out_dir = output_dir(project_dir);
+    let out_dir = output_dir(project_dir, out_dir_override);
 
     match mode {
         WebBuildMode::Trunk => compile_with_trunk(config, project_dir, &out_dir, progress, cancel)?,

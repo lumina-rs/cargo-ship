@@ -683,6 +683,7 @@ schemes = ["noteapp", "noteapp-dev"]
         &[],
         "x86_64-unknown-linux-gnu",
         dir.path(),
+        &BundleOptions::default(),
         &None,
     )
     .expect("pure-Rust .deb bundle should succeed on any host");
@@ -832,4 +833,281 @@ window-size = { width = 0, height = 400 }
     .unwrap();
     let err = validate_for(&zero_dmg, Platform::Macos).unwrap_err();
     assert!(err.to_string().contains("non-zero"), "got: {err}");
+}
+
+#[test]
+fn build_macos_config_resolves_env_vars_even_when_macos_section_omitted() {
+    use super::packager_config::build_macos_config_with;
+    use cargo_packager::config::MacOsNotarizationCredentials;
+    use std::ffi::OsString;
+
+    let ship_config: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Studio"
+version = "1.0.0"
+"#,
+    )
+    .unwrap();
+    assert!(ship_config.macos.is_none());
+
+    let env_map: HashMap<&str, &str> = HashMap::from([
+        (
+            "SHIP_MACOS_SIGNING_IDENTITY",
+            "Developer ID Application: Acme (TEAM99)",
+        ),
+        ("SHIP_APPLE_ID", "release@acme.dev"),
+        ("SHIP_APPLE_TEAM_ID", "TEAM99"),
+        ("SHIP_APPLE_PASSWORD", "app-specific-pw"),
+    ]);
+
+    let macos = build_macos_config_with(&ship_config, Path::new("/proj"), false, |k| {
+        env_map.get(k).map(|v| (*v).to_string())
+    })
+    .expect("env vars must resolve when [macos] is omitted");
+
+    assert_eq!(
+        macos.signing_identity.as_deref(),
+        Some("Developer ID Application: Acme (TEAM99)")
+    );
+    match macos.notarization_credentials {
+        Some(MacOsNotarizationCredentials::AppleId {
+            apple_id,
+            password,
+            team_id,
+        }) => {
+            assert_eq!(apple_id, OsString::from("release@acme.dev"));
+            assert_eq!(password, OsString::from("app-specific-pw"));
+            assert_eq!(team_id, OsString::from("TEAM99"));
+        }
+        other => panic!("expected AppleId credentials, got {other:?}"),
+    }
+}
+
+#[test]
+fn build_macos_config_supports_api_key_notarization_env_precedence_and_info_plist() {
+    use super::packager_config::build_macos_config_with;
+    use cargo_packager::config::MacOsNotarizationCredentials;
+    use std::ffi::OsString;
+
+    let ship_config: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Studio"
+version = "1.0.0"
+
+[macos]
+minimum-system-version = "13.0"
+info-plist = "assets/Info.extra.plist"
+background-app = true
+entitlements = "assets/entitlements.plist"
+api-key-path = "keys/AuthKey_CFG.p8"
+api-key-id = "CFGKEY1234"
+api-issuer = "00000000-0000-0000-0000-000000000001"
+apple-id = "ignored-when-api-key-set@example.com"
+"#,
+    )
+    .unwrap();
+
+    // Config-only resolution resolves relative paths against project_dir.
+    let from_cfg =
+        build_macos_config_with(&ship_config, Path::new("/proj"), false, |_| None).unwrap();
+    assert_eq!(
+        from_cfg.info_plist_path,
+        Some(PathBuf::from("/proj/assets/Info.extra.plist"))
+    );
+    assert!(from_cfg.background_app);
+    assert_eq!(
+        from_cfg.entitlements.as_deref(),
+        Some("/proj/assets/entitlements.plist")
+    );
+    match from_cfg.notarization_credentials {
+        Some(MacOsNotarizationCredentials::ApiKey {
+            issuer,
+            key_id,
+            key_path,
+        }) => {
+            assert_eq!(
+                issuer,
+                OsString::from("00000000-0000-0000-0000-000000000001")
+            );
+            assert_eq!(key_id, OsString::from("CFGKEY1234"));
+            assert_eq!(key_path, PathBuf::from("/proj/keys/AuthKey_CFG.p8"));
+        }
+        other => panic!("expected ApiKey credentials, got {other:?}"),
+    }
+
+    // Env vars take precedence over config.
+    let env_map: HashMap<&str, &str> = HashMap::from([
+        ("SHIP_APPLE_API_KEY_PATH", "/runner/AuthKey_ENV.p8"),
+        ("SHIP_APPLE_API_KEY_ID", "ENVKEY5678"),
+        (
+            "SHIP_APPLE_API_ISSUER",
+            "00000000-0000-0000-0000-000000000002",
+        ),
+    ]);
+    let from_env = build_macos_config_with(&ship_config, Path::new("/proj"), false, |k| {
+        env_map.get(k).map(|v| (*v).to_string())
+    })
+    .unwrap();
+    match from_env.notarization_credentials {
+        Some(MacOsNotarizationCredentials::ApiKey {
+            issuer,
+            key_id,
+            key_path,
+        }) => {
+            assert_eq!(
+                issuer,
+                OsString::from("00000000-0000-0000-0000-000000000002")
+            );
+            assert_eq!(key_id, OsString::from("ENVKEY5678"));
+            assert_eq!(key_path, PathBuf::from("/runner/AuthKey_ENV.p8"));
+        }
+        other => panic!("expected env ApiKey override, got {other:?}"),
+    }
+
+    // `--no-sign` preserves Info.plist/background-app but strips signing/notarization/entitlements.
+    let unsigned = build_macos_config_with(&ship_config, Path::new("/proj"), true, |k| {
+        env_map.get(k).map(|v| (*v).to_string())
+    })
+    .unwrap();
+    assert_eq!(
+        unsigned.info_plist_path,
+        Some(PathBuf::from("/proj/assets/Info.extra.plist"))
+    );
+    assert!(unsigned.background_app);
+    assert!(unsigned.signing_identity.is_none());
+    assert!(unsigned.notarization_credentials.is_none());
+    assert!(unsigned.entitlements.is_none());
+}
+
+#[test]
+fn build_macos_config_rejects_partial_notarization_credentials_unless_no_sign() {
+    use super::packager_config::build_macos_config_with;
+
+    let minimal: ShipConfig =
+        toml::from_str("[package]\nname = \"demo\"\nversion = \"1.0.0\"\n").unwrap();
+
+    // Partial API key (missing issuer).
+    let partial_api: HashMap<&str, &str> = HashMap::from([
+        ("SHIP_APPLE_API_KEY_PATH", "/tmp/AuthKey.p8"),
+        ("SHIP_APPLE_API_KEY_ID", "ABC123"),
+    ]);
+    let err = build_macos_config_with(&minimal, Path::new("/proj"), false, |k| {
+        partial_api.get(k).map(|v| (*v).to_string())
+    })
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("SHIP_APPLE_API_ISSUER"),
+        "expected missing issuer in error: {err}"
+    );
+
+    // Partial Apple ID (missing password and team ID).
+    let partial_id: HashMap<&str, &str> = HashMap::from([("SHIP_APPLE_ID", "dev@example.com")]);
+    let err = build_macos_config_with(&minimal, Path::new("/proj"), false, |k| {
+        partial_id.get(k).map(|v| (*v).to_string())
+    })
+    .unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("SHIP_APPLE_PASSWORD"), "got: {msg}");
+    assert!(msg.contains("SHIP_APPLE_TEAM_ID"), "got: {msg}");
+
+    // `--no-sign` bypasses partial credential errors cleanly.
+    assert!(
+        build_macos_config_with(&minimal, Path::new("/proj"), true, |k| {
+            partial_api.get(k).map(|v| (*v).to_string())
+        })
+        .is_ok()
+    );
+}
+
+#[test]
+fn default_macos_entitlements_applies_only_when_signed_without_user_file() {
+    use super::macos_fixups::*;
+
+    let mut unsigned = cargo_packager::Config::default();
+    unsigned.macos = Some(cargo_packager::config::MacOsConfig::default());
+    assert!(!needs_default_macos_entitlements(&unsigned));
+
+    let mut custom = cargo_packager::Config::default();
+    let mut custom_macos = cargo_packager::config::MacOsConfig::default();
+    custom_macos.signing_identity = Some("Developer ID Application: Test".into());
+    custom_macos.entitlements = Some("/path/to/custom.plist".into());
+    custom.macos = Some(custom_macos);
+    assert!(!needs_default_macos_entitlements(&custom));
+
+    let mut signed = cargo_packager::Config::default();
+    let mut signed_macos = cargo_packager::config::MacOsConfig::default();
+    signed_macos.signing_identity = Some("Developer ID Application: Test".into());
+    signed.macos = Some(signed_macos);
+    assert!(needs_default_macos_entitlements(&signed));
+
+    let dir = tempfile::tempdir().unwrap();
+    apply_default_macos_entitlements(&mut signed, dir.path()).unwrap();
+    let written = PathBuf::from(
+        signed
+            .macos
+            .as_ref()
+            .and_then(|m| m.entitlements.as_ref())
+            .expect("default entitlements path"),
+    );
+    assert_eq!(written, dir.path().join("default-entitlements.plist"));
+    let text = std::fs::read_to_string(&written).unwrap();
+    assert_eq!(text, DEFAULT_HARDENED_RUNTIME_ENTITLEMENTS);
+    assert!(text.contains("com.apple.security.cs.allow-jit"));
+
+    // On macOS, verify the generated XML plist passes Apple's `plutil -lint`.
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("plutil")
+            .args(["-lint", "-s"])
+            .arg(&written)
+            .status()
+            .expect("run plutil");
+        assert!(
+            status.success(),
+            "default entitlements plist failed plutil -lint"
+        );
+    }
+}
+
+#[test]
+fn bundle_options_output_dir_and_no_sign_override_windows_packager_config() {
+    let ship_config: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Studio"
+version = "1.0.0"
+
+[windows]
+formats = ["nsis"]
+certificate-thumbprint = "DEADBEEF"
+timestamp-url = "http://timestamp.digicert.com"
+"#,
+    )
+    .unwrap();
+
+    let opts = BundleOptions {
+        out_dir: Some(PathBuf::from("/custom/out")),
+        no_sign: true,
+    };
+    let cfg = build_packager_config_with_options(
+        &ship_config,
+        Platform::Windows,
+        Path::new("/tmp/target/release/studio.exe"),
+        &[],
+        "aarch64-pc-windows-msvc",
+        Path::new("/proj"),
+        &opts,
+    )
+    .unwrap();
+    assert_eq!(cfg.out_dir, PathBuf::from("/custom/out"));
+    assert_eq!(
+        cfg.target_triple.as_deref(),
+        Some("aarch64-pc-windows-msvc")
+    );
+    let win = cfg.windows.expect("windows config");
+    assert!(win.certificate_thumbprint.is_none());
+    assert!(win.timestamp_url.is_none());
+    assert!(win.sign_command.is_none());
 }

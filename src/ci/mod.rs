@@ -7,15 +7,18 @@
 
 mod github;
 mod gitlab;
+mod homebrew;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
 
+pub use homebrew::{HomebrewCaskSpec, render_homebrew_cask};
+
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use crate::config::{Platform, ShipConfig};
+use crate::config::{Platform, ShipConfig, validate_homebrew_tap, validate_homebrew_token};
 use crate::error::ShipError;
 
 /// Supported CI/CD providers for release workflow generation.
@@ -82,6 +85,12 @@ pub struct CiOptions {
     /// Pin a specific `cargo-ship-cli` version in the generated workflow
     /// (e.g. `"0.1.1"`). When `None`, installs the latest published release.
     pub cargo_ship_version: Option<String>,
+
+    /// Optional GitHub Homebrew tap repository (`"owner/homebrew-tap"`) used
+    /// to emit a `homebrew` cask publishing job in GitHub Actions workflows.
+    ///
+    /// Overrides `[distribute.homebrew].tap` when both are set.
+    pub homebrew_tap: Option<String>,
 }
 
 /// Result of writing a CI workflow file to disk.
@@ -98,6 +107,17 @@ pub struct CiResult {
     pub content: String,
 }
 
+/// Resolved Homebrew Cask CI job configuration.
+pub(crate) struct ResolvedHomebrew {
+    pub tap: String,
+    pub token: String,
+    pub cask_name: String,
+    pub desc: Option<String>,
+    pub homepage: Option<String>,
+    pub app_bundle: String,
+    pub commit_message: String,
+}
+
 /// Resolved, validated parameters shared by both GitHub and GitLab renderers.
 pub(crate) struct WorkflowSpec {
     pub app_slug: String,
@@ -108,6 +128,7 @@ pub(crate) struct WorkflowSpec {
     pub web_use_trunk: bool,
     pub web_optimize: bool,
     pub install_cmd: String,
+    pub homebrew: Option<ResolvedHomebrew>,
 }
 
 /// Infer the target platforms to include in a CI workflow from `config`.
@@ -233,6 +254,77 @@ fn build_spec(config: Option<&ShipConfig>, options: &CiOptions) -> Result<Workfl
         .unwrap_or_else(|| "app".to_string());
 
     let macos_universal = config.is_some_and(|c| c.package.universal_binary);
+    let macos_formats = config
+        .and_then(|c| c.formats_for(Platform::Macos).ok())
+        .unwrap_or_default();
+    let macos_produces_dmg =
+        macos_formats.is_empty() || macos_formats.iter().any(|f| f.eq_ignore_ascii_case("dmg"));
+
+    let cfg_homebrew = config
+        .and_then(|c| c.distribute.as_ref())
+        .and_then(|d| d.homebrew.as_ref());
+    let raw_tap = options
+        .homebrew_tap
+        .as_deref()
+        .or_else(|| cfg_homebrew.map(|h| h.tap.as_str()));
+
+    let homebrew = if let Some(tap_raw) = raw_tap {
+        let tap = validate_homebrew_tap(tap_raw)?;
+        let token = match cfg_homebrew
+            .and_then(|h| h.token.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(explicit) => validate_homebrew_token(explicit)?,
+            None => homebrew::default_cask_token(
+                config
+                    .map(ShipConfig::effective_binary_name)
+                    .unwrap_or(&app_slug),
+            ),
+        };
+        let cask_name = cfg_homebrew
+            .and_then(|h| h.cask_name.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| config.map(|c| c.package.name.clone()))
+            .unwrap_or_else(|| app_slug.clone());
+        let app_bundle = config
+            .map(|c| format!("{}.app", c.package.name))
+            .unwrap_or_else(|| format!("{app_slug}.app"));
+        let desc = config
+            .and_then(|c| c.package.description.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let homepage = config
+            .and_then(|c| c.package.homepage.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let commit_message = cfg_homebrew
+            .and_then(|h| h.commit_message.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| "Update {token} to {version}".to_string());
+
+        if platforms.contains(&Platform::Macos) && macos_produces_dmg {
+            Some(ResolvedHomebrew {
+                tap,
+                token,
+                cask_name,
+                desc,
+                homepage,
+                app_bundle,
+                commit_message,
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     let linux_formats = config
         .and_then(|c| c.formats_for(Platform::Linux).ok())
@@ -262,6 +354,7 @@ fn build_spec(config: Option<&ShipConfig>, options: &CiOptions) -> Result<Workfl
         web_use_trunk,
         web_optimize,
         install_cmd,
+        homebrew,
     })
 }
 

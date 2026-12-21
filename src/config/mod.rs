@@ -6,6 +6,7 @@
 
 mod associations;
 mod cargo_metadata;
+mod distribute;
 mod hooks;
 mod platform;
 mod validate;
@@ -15,6 +16,8 @@ mod validate;
 mod tests;
 
 pub use associations::{BundleTypeRole, DeepLinkProtocol, FileAssociation};
+pub use distribute::{DistributeConfig, HomebrewConfig};
+pub(crate) use distribute::{validate_homebrew_tap, validate_homebrew_token};
 pub(crate) use hooks::HookEnv;
 pub use hooks::{
     HookStage, HooksConfig, PlatformHooks, validate_all_hook_paths, validate_hook_path,
@@ -79,6 +82,10 @@ pub struct ShipConfig {
     /// (Linux `.desktop` `x-scheme-handler/<scheme>`, macOS `CFBundleURLTypes`, Windows registry).
     #[serde(default)]
     pub deep_link_protocols: Vec<DeepLinkProtocol>,
+
+    /// Distribution channel settings (`[distribute]`, e.g. `[distribute.homebrew]`).
+    #[serde(default)]
+    pub distribute: Option<DistributeConfig>,
 }
 
 /// Package metadata.
@@ -98,6 +105,11 @@ pub struct PackageConfig {
     pub binary_name: Option<String>,
 
     /// Application version (semver).
+    ///
+    /// May be omitted in standalone `Ship.toml` when a sibling `Cargo.toml` is
+    /// present; [`ShipConfig::load`] and [`ShipConfig::load_from_dir`] inherit
+    /// it automatically from `[package].version` (or `[workspace.package].version`).
+    #[serde(default)]
     pub version: String,
 
     /// Reverse-domain identifier (e.g. "com.example.myapp").
@@ -357,11 +369,25 @@ impl ShipConfig {
     ///
     /// If `path` is named `Cargo.toml`, reads `[package.metadata.ship]` (or
     /// `[workspace.metadata.ship]`) via [`Self::load_from_cargo_toml`].
-    /// Otherwise parses `path` as a standalone `Ship.toml`.
+    /// Otherwise parses `path` as a standalone `Ship.toml` and inherits omitted
+    /// `package.version` and `package.binary-name` from a sibling `Cargo.toml`
+    /// when present.
     ///
-    /// Returns [`ShipError::Config`] if the file does not exist or cannot be parsed
-    /// as valid TOML, and [`ShipError::Io`] on read failures.
+    /// Returns [`ShipError::Config`] if the file does not exist, cannot be parsed
+    /// as valid TOML, or omits `package.version` without an inheritable `Cargo.toml`,
+    /// and [`ShipError::Io`] on read failures.
     pub fn load(path: &Path) -> Result<Self, ShipError> {
+        Self::load_with_fallback_dir(path, None)
+    }
+
+    /// Load a configuration from `path`, falling back to `project_dir/Cargo.toml`
+    /// for `package.version` and `package.binary-name` inheritance when `path`
+    /// is a standalone `Ship.toml` located outside `project_dir`.
+    pub fn load_with_project_dir(path: &Path, project_dir: &Path) -> Result<Self, ShipError> {
+        Self::load_with_fallback_dir(path, Some(project_dir))
+    }
+
+    fn load_with_fallback_dir(path: &Path, fallback_dir: Option<&Path>) -> Result<Self, ShipError> {
         if path.file_name().is_some_and(|name| name == "Cargo.toml") {
             return Self::load_from_cargo_toml(path);
         }
@@ -380,9 +406,17 @@ impl ShipConfig {
             source: e,
         })?;
 
-        toml::from_str(&contents).map_err(|e| ShipError::Config {
+        let mut config: Self = toml::from_str(&contents).map_err(|e| ShipError::Config {
             message: format!("failed to parse {}: {e}", path.display()),
-        })
+        })?;
+
+        let manifest_dir = path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty() && dir.join("Cargo.toml").is_file())
+            .or_else(|| fallback_dir.filter(|dir| dir.join("Cargo.toml").is_file()));
+
+        cargo_metadata::inherit_from_cargo_manifest(&mut config, manifest_dir, path)?;
+        Ok(config)
     }
 
     /// Load configuration from `[package.metadata.ship]` (or

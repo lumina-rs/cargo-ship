@@ -40,6 +40,39 @@ pub fn validate_config(config: &ShipConfig) -> Vec<ConfigWarning> {
                     .into(),
             });
         }
+        if macos.api_key_path.is_some() {
+            warnings.push(ConfigWarning {
+                message: "App Store Connect API key path is set in Ship.toml — consider using \
+                          SHIP_APPLE_API_KEY_PATH environment variable instead"
+                    .into(),
+            });
+        }
+        if macos.api_key_id.is_some() {
+            warnings.push(ConfigWarning {
+                message: "App Store Connect API key ID is set in Ship.toml — consider using \
+                          SHIP_APPLE_API_KEY_ID environment variable instead"
+                    .into(),
+            });
+        }
+        if macos.api_issuer.is_some() {
+            warnings.push(ConfigWarning {
+                message: "App Store Connect API issuer is set in Ship.toml — consider using \
+                          SHIP_APPLE_API_ISSUER environment variable instead"
+                    .into(),
+            });
+        }
+
+        let api_key_count = usize::from(macos.api_key_path.is_some())
+            + usize::from(macos.api_key_id.is_some())
+            + usize::from(macos.api_issuer.is_some());
+        if api_key_count == 1 || api_key_count == 2 {
+            warnings.push(ConfigWarning {
+                message: "Partial App Store Connect API key settings in Ship.toml — supply all three \
+                          of api-key-path, api-key-id, and api-issuer (or the SHIP_APPLE_API_KEY_PATH, \
+                          SHIP_APPLE_API_KEY_ID, SHIP_APPLE_API_ISSUER environment variables)"
+                    .into(),
+            });
+        }
     }
 
     if let Some(ref windows) = config.windows {

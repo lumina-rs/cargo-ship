@@ -1,7 +1,7 @@
 //! Translation from `ShipConfig` into `cargo_packager::Config` and its per-platform tables.
 
 use super::{
-    category_for, parse_format, parse_nsis_compression, parse_nsis_install_mode,
+    BundleOptions, category_for, parse_format, parse_nsis_compression, parse_nsis_install_mode,
     split_windows_formats,
 };
 use crate::compile;
@@ -14,7 +14,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// Build the `cargo-packager` `Config` from our `ShipConfig` + compilation outputs.
+/// Build the `cargo-packager` `Config` from our `ShipConfig` + compilation outputs
+/// using default [`BundleOptions`].
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn build_packager_config(
     config: &ShipConfig,
     platform: Platform,
@@ -23,8 +25,33 @@ pub(crate) fn build_packager_config(
     target_triple: &str,
     project_dir: &Path,
 ) -> Result<cargo_packager::Config, ShipError> {
+    build_packager_config_with_options(
+        config,
+        platform,
+        binary_path,
+        icon_paths,
+        target_triple,
+        project_dir,
+        &BundleOptions::default(),
+    )
+}
+
+/// Build the `cargo-packager` `Config` from our `ShipConfig`, compilation outputs,
+/// and per-run [`BundleOptions`].
+pub(crate) fn build_packager_config_with_options(
+    config: &ShipConfig,
+    platform: Platform,
+    binary_path: &Path,
+    icon_paths: &[PathBuf],
+    target_triple: &str,
+    project_dir: &Path,
+    options: &BundleOptions,
+) -> Result<cargo_packager::Config, ShipError> {
     let pkg = &config.package;
-    let out_dir = compile::target_dir(project_dir).join("ship");
+    let out_dir = options
+        .out_dir
+        .clone()
+        .unwrap_or_else(|| compile::target_dir(project_dir).join("ship"));
 
     // On Windows, `"exe"` is handled outside cargo-packager, so strip it here.
     let requested = config.formats_for(platform)?;
@@ -86,7 +113,7 @@ pub(crate) fn build_packager_config(
     packager_config.deep_link_protocols = build_deep_link_protocols(&config.deep_link_protocols);
 
     if platform == Platform::Macos {
-        packager_config.macos = Some(build_macos_config(config));
+        packager_config.macos = Some(build_macos_config(config, project_dir, options.no_sign)?);
         packager_config.dmg = build_dmg_config(config, project_dir);
     }
 
@@ -107,7 +134,7 @@ pub(crate) fn build_packager_config(
 
     if platform == Platform::Windows {
         let win = config.windows.clone().unwrap_or_default();
-        packager_config.windows = Some(build_windows_config(&win, project_dir));
+        packager_config.windows = Some(build_windows_config(&win, project_dir, options.no_sign));
         packager_config.nsis = Some(build_nsis_config(&win, icon_paths, project_dir)?);
         packager_config.wix = Some(build_wix_config(&win, project_dir));
     }
@@ -231,36 +258,158 @@ fn build_pacman_config(linux: &crate::config::LinuxConfig) -> cargo_packager::co
     pacman
 }
 
-fn build_macos_config(config: &ShipConfig) -> cargo_packager::config::MacOsConfig {
+fn build_macos_config(
+    config: &ShipConfig,
+    project_dir: &Path,
+    no_sign: bool,
+) -> Result<cargo_packager::config::MacOsConfig, ShipError> {
+    build_macos_config_with(config, project_dir, no_sign, env_non_empty)
+}
+
+/// Pure, env-injectable macOS packager config builder so unit tests can verify
+/// environment-variable precedence and partial-credential errors without
+/// mutating process-wide environment state.
+pub(super) fn build_macos_config_with<F>(
+    config: &ShipConfig,
+    project_dir: &Path,
+    no_sign: bool,
+    env_fn: F,
+) -> Result<cargo_packager::config::MacOsConfig, ShipError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let cfg = config.macos.clone().unwrap_or_default();
     let mut macos = cargo_packager::config::MacOsConfig::default();
 
-    if let Some(ref cfg) = config.macos {
-        macos.minimum_system_version = cfg.minimum_system_version.clone();
-        macos.entitlements = cfg
-            .entitlements
-            .as_ref()
-            .and_then(|p| p.to_str().map(String::from));
+    macos.minimum_system_version = cfg.minimum_system_version.clone();
+    macos.info_plist_path = cfg
+        .info_plist
+        .as_ref()
+        .map(|p| resolve_project_path(project_dir, p));
+    macos.background_app = cfg.background_app;
 
-        // Signing identity: env var takes precedence
-        macos.signing_identity =
-            env_non_empty("SHIP_MACOS_SIGNING_IDENTITY").or_else(|| cfg.signing_identity.clone());
+    if no_sign {
+        return Ok(macos);
+    }
 
-        let apple_id = env_non_empty("SHIP_APPLE_ID").or_else(|| cfg.apple_id.clone());
-        let team_id = env_non_empty("SHIP_APPLE_TEAM_ID").or_else(|| cfg.team_id.clone());
-        let password = env_non_empty("SHIP_APPLE_PASSWORD");
+    macos.entitlements = cfg.entitlements.as_ref().map(|p| {
+        resolve_project_path(project_dir, p)
+            .to_string_lossy()
+            .into_owned()
+    });
 
-        if let (Some(id), Some(pw), Some(team)) = (apple_id, password, team_id) {
-            macos.notarization_credentials = Some(
-                cargo_packager::config::MacOsNotarizationCredentials::AppleId {
-                    apple_id: OsString::from(id),
-                    password: OsString::from(pw),
-                    team_id: OsString::from(team),
+    // Signing identity: env var takes precedence and works even when `[macos]` is omitted.
+    macos.signing_identity =
+        env_fn("SHIP_MACOS_SIGNING_IDENTITY").or_else(|| cfg.signing_identity.clone());
+
+    macos.notarization_credentials = resolve_macos_notarization_with(&cfg, project_dir, &env_fn)?;
+
+    Ok(macos)
+}
+
+/// Validate macOS notarization credentials against the live environment.
+pub(super) fn validate_macos_notarization(
+    config: &ShipConfig,
+    project_dir: &Path,
+    no_sign: bool,
+) -> Result<(), ShipError> {
+    if no_sign {
+        return Ok(());
+    }
+    let cfg = config.macos.clone().unwrap_or_default();
+    let _ = resolve_macos_notarization_with(&cfg, project_dir, env_non_empty)?;
+    Ok(())
+}
+
+/// Resolve macOS notarization credentials (App Store Connect API Key or Apple ID).
+///
+/// Environment variables (`SHIP_APPLE_API_KEY_PATH`, `SHIP_APPLE_API_KEY_ID`,
+/// `SHIP_APPLE_API_ISSUER`, `SHIP_APPLE_ID`, `SHIP_APPLE_TEAM_ID`,
+/// `SHIP_APPLE_PASSWORD`) take precedence over `[macos]` fields and apply even
+/// when `[macos]` is omitted from `Ship.toml`.
+///
+/// Returns an explicit [`ShipError::Config`] if only a partial set of
+/// credentials is supplied so CI never silently ships an un-notarized bundle.
+fn resolve_macos_notarization_with<F>(
+    cfg: &crate::config::MacosConfig,
+    project_dir: &Path,
+    env_fn: F,
+) -> Result<Option<cargo_packager::config::MacOsNotarizationCredentials>, ShipError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let api_key_path = env_fn("SHIP_APPLE_API_KEY_PATH")
+        .map(PathBuf::from)
+        .or_else(|| cfg.api_key_path.clone())
+        .map(|p| resolve_project_path(project_dir, &p));
+    let api_key_id = env_fn("SHIP_APPLE_API_KEY_ID").or_else(|| cfg.api_key_id.clone());
+    let api_issuer = env_fn("SHIP_APPLE_API_ISSUER").or_else(|| cfg.api_issuer.clone());
+
+    match (api_key_path, api_key_id, api_issuer) {
+        (Some(key_path), Some(key_id), Some(issuer)) => {
+            return Ok(Some(
+                cargo_packager::config::MacOsNotarizationCredentials::ApiKey {
+                    issuer: OsString::from(issuer),
+                    key_id: OsString::from(key_id),
+                    key_path,
                 },
-            );
+            ));
+        }
+        (None, None, None) => {}
+        (key_path, key_id, issuer) => {
+            let mut missing = Vec::new();
+            if key_path.is_none() {
+                missing.push("SHIP_APPLE_API_KEY_PATH / [macos].api-key-path");
+            }
+            if key_id.is_none() {
+                missing.push("SHIP_APPLE_API_KEY_ID / [macos].api-key-id");
+            }
+            if issuer.is_none() {
+                missing.push("SHIP_APPLE_API_ISSUER / [macos].api-issuer");
+            }
+            return Err(ShipError::Config {
+                message: format!(
+                    "partial App Store Connect API key notarization credentials — missing: {} \
+                     (set all three, unset them, or pass `--no-sign` for unsigned local builds)",
+                    missing.join(", ")
+                ),
+            });
         }
     }
 
-    macos
+    let apple_id = env_fn("SHIP_APPLE_ID").or_else(|| cfg.apple_id.clone());
+    let team_id = env_fn("SHIP_APPLE_TEAM_ID").or_else(|| cfg.team_id.clone());
+    let password = env_fn("SHIP_APPLE_PASSWORD");
+
+    match (apple_id, password, team_id) {
+        (Some(id), Some(pw), Some(team)) => Ok(Some(
+            cargo_packager::config::MacOsNotarizationCredentials::AppleId {
+                apple_id: OsString::from(id),
+                password: OsString::from(pw),
+                team_id: OsString::from(team),
+            },
+        )),
+        (None, None, None) => Ok(None),
+        (id, pw, team) => {
+            let mut missing = Vec::new();
+            if id.is_none() {
+                missing.push("SHIP_APPLE_ID / [macos].apple-id");
+            }
+            if pw.is_none() {
+                missing.push("SHIP_APPLE_PASSWORD");
+            }
+            if team.is_none() {
+                missing.push("SHIP_APPLE_TEAM_ID / [macos].team-id");
+            }
+            Err(ShipError::Config {
+                message: format!(
+                    "partial Apple ID notarization credentials — missing: {} \
+                     (set all three, unset them, or pass `--no-sign` for unsigned local builds)",
+                    missing.join(", ")
+                ),
+            })
+        }
+    }
 }
 
 fn build_dmg_config(
@@ -297,15 +446,18 @@ fn resolve_optional_path(project_dir: &Path, path: Option<&PathBuf>) -> Option<P
 fn build_windows_config(
     win: &crate::config::WindowsConfig,
     project_dir: &Path,
+    no_sign: bool,
 ) -> cargo_packager::config::WindowsConfig {
-    let signing = crate::windows::resolve_signing(Some(win), project_dir);
     let mut cfg = cargo_packager::config::WindowsConfig::default();
-    cfg.digest_algorithm = Some(signing.digest_algorithm);
-    cfg.certificate_thumbprint = signing.certificate_thumbprint;
-    cfg.timestamp_url = signing.timestamp_url;
-    cfg.tsp = signing.tsp;
     cfg.allow_downgrades = win.allow_downgrades;
-    cfg.sign_command = signing.sign_command;
+    if !no_sign {
+        let signing = crate::windows::resolve_signing(Some(win), project_dir);
+        cfg.digest_algorithm = Some(signing.digest_algorithm);
+        cfg.certificate_thumbprint = signing.certificate_thumbprint;
+        cfg.timestamp_url = signing.timestamp_url;
+        cfg.tsp = signing.tsp;
+        cfg.sign_command = signing.sign_command;
+    }
     cfg
 }
 

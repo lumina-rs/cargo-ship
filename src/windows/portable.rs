@@ -248,15 +248,19 @@ fn build_version_info(config: &ShipConfig, output_filename: &str) -> VersionInfo
 }
 
 /// Stage the compiled Windows binary as a standalone portable `.exe` under
-/// `<target-dir>/ship/` and embed icon, manifest, and version metadata.
+/// `out_dir` (or `<target-dir>/ship/` when `None`) and embed icon, manifest,
+/// and version metadata.
 pub(crate) fn package_portable_exe(
     config: &ShipConfig,
     binary_path: &Path,
     icon_paths: &[PathBuf],
     project_dir: &Path,
+    out_dir_override: Option<&Path>,
     progress: &Option<ProgressCallback>,
 ) -> Result<PathBuf, ShipError> {
-    let out_dir = compile::target_dir(project_dir).join("ship");
+    let out_dir = out_dir_override
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| compile::target_dir(project_dir).join("ship"));
     fs::create_dir_all(&out_dir).map_err(|e| ShipError::Io {
         path: Some(out_dir.clone()),
         source: e,

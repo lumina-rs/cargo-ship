@@ -1,6 +1,7 @@
 //! Bundler — maps `ShipConfig` to `cargo-packager`'s `Config` and invokes packaging.
 
 mod linux_fixups;
+mod macos_fixups;
 mod packager_config;
 
 #[cfg(test)]
@@ -14,8 +15,20 @@ use linux_fixups::{
     appimage_tools_dir, apply_appimage_apprun_fixup, apply_default_desktop_template,
     needs_appimage, needs_default_desktop_template,
 };
+use macos_fixups::{apply_default_macos_entitlements, needs_default_macos_entitlements};
+#[cfg(test)]
 pub(crate) use packager_config::build_packager_config;
+pub(crate) use packager_config::build_packager_config_with_options;
 use std::path::{Path, PathBuf};
+
+/// Per-run bundler overrides supplied by [`crate::pipeline::ShipPipeline`].
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BundleOptions {
+    /// Custom output directory (defaults to `<target-dir>/ship`).
+    pub out_dir: Option<PathBuf>,
+    /// Skip code signing, notarization, and default hardened-runtime entitlements.
+    pub no_sign: bool,
+}
 
 /// Result of the bundling stage.
 #[derive(Debug, Clone)]
@@ -183,7 +196,18 @@ pub(super) fn category_for(
 /// Check the platform-dependent config that the bundler would otherwise only
 /// reject at the bundling stage — after a full release build has been paid
 /// for. Called at the top of the pipeline so a typo fails in milliseconds.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn validate_for(config: &ShipConfig, platform: Platform) -> Result<(), ShipError> {
+    validate_for_with_options(config, platform, Path::new("."), &BundleOptions::default())
+}
+
+/// Validate platform-dependent config taking per-run [`BundleOptions`] into account.
+pub(crate) fn validate_for_with_options(
+    config: &ShipConfig,
+    platform: Platform,
+    project_dir: &Path,
+    options: &BundleOptions,
+) -> Result<(), ShipError> {
     if platform == Platform::Web {
         return Ok(());
     }
@@ -220,17 +244,19 @@ pub(crate) fn validate_for(config: &ShipConfig, platform: Platform) -> Result<()
             parse_nsis_install_mode(mode)?;
         }
     }
-    if platform == Platform::Macos
-        && let Some(dmg) = config.macos.as_ref().and_then(|m| m.dmg.as_ref())
-        && let Some(size) = dmg.window_size
-        && (size.width == 0 || size.height == 0)
-    {
-        return Err(ShipError::Config {
-            message: format!(
-                "[macos.dmg] window-size must have non-zero width and height (got {}x{})",
-                size.width, size.height
-            ),
-        });
+    if platform == Platform::Macos {
+        if let Some(dmg) = config.macos.as_ref().and_then(|m| m.dmg.as_ref())
+            && let Some(size) = dmg.window_size
+            && (size.width == 0 || size.height == 0)
+        {
+            return Err(ShipError::Config {
+                message: format!(
+                    "[macos.dmg] window-size must have non-zero width and height (got {}x{})",
+                    size.width, size.height
+                ),
+            });
+        }
+        packager_config::validate_macos_notarization(config, project_dir, options.no_sign)?;
     }
     category_for(config, platform)?;
     config.validate_associations()?;
@@ -238,6 +264,7 @@ pub(crate) fn validate_for(config: &ShipConfig, platform: Platform) -> Result<()
 }
 
 /// Run the bundling stage (portable Windows `.exe` and/or `cargo-packager`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn bundle(
     config: &ShipConfig,
     platform: Platform,
@@ -245,6 +272,7 @@ pub(crate) fn bundle(
     icon_paths: &[PathBuf],
     target_triple: &str,
     project_dir: &Path,
+    options: &BundleOptions,
     progress: &Option<ProgressCallback>,
 ) -> Result<BundleOutput, ShipError> {
     let mut artifacts = Vec::new();
@@ -260,6 +288,7 @@ pub(crate) fn bundle(
                 binary_path,
                 icon_paths,
                 project_dir,
+                options.out_dir.as_deref(),
                 progress,
             )?;
             artifacts.push(exe_path);
@@ -275,19 +304,31 @@ pub(crate) fn bundle(
     if run_packager {
         emit_output(progress, "Building packager configuration");
 
-        let mut packager_config = build_packager_config(
+        let mut packager_config = build_packager_config_with_options(
             config,
             platform,
             binary_path,
             icon_paths,
             target_triple,
             project_dir,
+            options,
         )?;
 
         std::fs::create_dir_all(&packager_config.out_dir).map_err(|e| ShipError::Io {
             path: Some(packager_config.out_dir.clone()),
             source: e,
         })?;
+
+        // Generate default hardened-runtime entitlements when macOS signing is
+        // enabled and no user entitlements plist was configured.
+        if needs_default_macos_entitlements(&packager_config) {
+            let out_dir = packager_config.out_dir.clone();
+            apply_default_macos_entitlements(&mut packager_config, &out_dir)?;
+            emit_output(
+                progress,
+                "Generated default macOS hardened-runtime entitlements plist",
+            );
+        }
 
         // The template is written rather than embedded because cargo-packager
         // takes it as a path, and it needs the output directory to exist first.

@@ -38,28 +38,38 @@ pub use crate::preflight::{
 pub use crate::process::CancelToken;
 pub use types::{PackageOutput, PipelineEvent, PipelineStep, Stage, format_dry_run};
 
-use crate::bundler;
+use crate::bundler::{self, BundleOptions};
 use crate::compile;
-use crate::config::{HookEnv, HookStage, Platform, ShipConfig};
+use crate::config::{HookEnv, HookStage, Platform, ShipConfig, resolve_project_path};
 use crate::error::ShipError;
 use crate::hooks;
 use crate::icons;
-use crate::process::ProgressCallback;
+use crate::process::{ProgressCallback, emit_output};
 use crate::web::{self, WebBuildMode};
 use crate::windows;
+use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The main pipeline orchestrator.
 ///
 /// Constructed from a [`ShipConfig`], optionally configured with a project
-/// directory and progress callback, then executed with [`run`](Self::run).
+/// directory, progress callback, cancellation token, and per-run build
+/// overrides, then executed with [`run`](Self::run).
 pub struct ShipPipeline {
     config: ShipConfig,
     project_dir: Option<PathBuf>,
     progress: Option<ProgressCallback>,
     cancel_token: Option<CancelToken>,
+    formats: Option<Vec<String>>,
+    no_universal: bool,
+    no_sign: bool,
+    profile: Option<String>,
+    target: Option<String>,
+    output_dir: Option<PathBuf>,
+    checksums: bool,
 }
 
 impl ShipPipeline {
@@ -73,6 +83,13 @@ impl ShipPipeline {
             project_dir: None,
             progress: None,
             cancel_token: None,
+            formats: None,
+            no_universal: false,
+            no_sign: false,
+            profile: None,
+            target: None,
+            output_dir: None,
+            checksums: false,
         }
     }
 
@@ -103,6 +120,107 @@ impl ShipPipeline {
     pub fn cancel_token(mut self, token: CancelToken) -> Self {
         self.cancel_token = Some(token);
         self
+    }
+
+    /// Override the configured output package formats for this run
+    /// (e.g. `["app"]` or `["deb"]`).
+    ///
+    /// Passing an empty iterator clears any previous override and restores the
+    /// formats from [`ShipConfig`].
+    pub fn formats<I, S>(mut self, formats: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let list: Vec<String> = formats.into_iter().map(Into::into).collect();
+        self.formats = if list.is_empty() { None } else { Some(list) };
+        self
+    }
+
+    /// Disable macOS universal binary (`lipo`) compilation for this run,
+    /// building only the single host (or `--target`) architecture.
+    pub fn no_universal(mut self, disable: bool) -> Self {
+        self.no_universal = disable;
+        self
+    }
+
+    /// Skip code signing, notarization, and default hardened-runtime
+    /// entitlements for this run (ignoring both config and `SHIP_*` env vars).
+    pub fn no_sign(mut self, disable: bool) -> Self {
+        self.no_sign = disable;
+        self
+    }
+
+    /// Override `[build].profile` for this run (e.g. `"dev"` or `"dist"`).
+    pub fn profile(mut self, profile: impl Into<String>) -> Self {
+        self.profile = Some(profile.into());
+        self
+    }
+
+    /// Override the Rust compilation target triple for this run
+    /// (e.g. `"aarch64-pc-windows-msvc"` or `"x86_64-apple-darwin"`).
+    ///
+    /// When set on macOS, builds only the specified triple instead of running
+    /// universal `lipo` compilation.
+    pub fn target(mut self, target: impl Into<String>) -> Self {
+        self.target = Some(target.into());
+        self
+    }
+
+    /// Override the output directory where artifacts are written.
+    ///
+    /// Defaults to `<target-dir>/ship` (and `<output-dir>/web` for Web builds).
+    /// Relative paths are resolved relative to [`Self::project_dir`].
+    pub fn output_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.output_dir = Some(dir.into());
+        self
+    }
+
+    /// Emit a `SHA256SUMS.txt` file alongside the built artifacts in the output
+    /// directory and include it in the returned [`PackageOutput`] list.
+    pub fn checksums(mut self, enabled: bool) -> Self {
+        self.checksums = enabled;
+        self
+    }
+
+    fn effective_config(&self, platform: Platform) -> Result<ShipConfig, ShipError> {
+        let mut cfg = self.config.clone();
+        if self.no_universal {
+            cfg.package.universal_binary = false;
+        }
+        if let Some(ref profile) = self.profile {
+            cfg.build.profile = Some(profile.clone());
+        }
+        if let Some(ref formats) = self.formats {
+            let cleaned: Vec<String> = formats.iter().map(|s| s.trim().to_string()).collect();
+            if cleaned.iter().any(String::is_empty) {
+                return Err(ShipError::Config {
+                    message: "--format must not contain empty values".into(),
+                });
+            }
+            match platform {
+                Platform::Macos => cfg.macos.get_or_insert_default().formats = cleaned,
+                Platform::Windows => cfg.windows.get_or_insert_default().formats = cleaned,
+                Platform::Linux => cfg.linux.get_or_insert_default().formats = cleaned,
+                Platform::Web => {
+                    return Err(ShipError::Config {
+                        message: "--format override is not supported for platform web".into(),
+                    });
+                }
+            }
+        }
+        Ok(cfg)
+    }
+
+    fn resolve_out_dir(&self, project_dir: &Path) -> Option<PathBuf> {
+        self.output_dir
+            .as_ref()
+            .map(|p| resolve_project_path(project_dir, p))
+    }
+
+    fn effective_ship_dir(&self, project_dir: &Path) -> PathBuf {
+        self.resolve_out_dir(project_dir)
+            .unwrap_or_else(|| compile::target_dir(project_dir).join("ship"))
     }
 
     fn check_cancelled(&self) -> Result<(), ShipError> {
@@ -170,32 +288,51 @@ impl ShipPipeline {
             })?,
         };
 
-        // Reject a bad build config, format, or category now rather than after
-        // paying for a full release build.
-        self.config.validate_build()?;
-        bundler::validate_for(&self.config, platform)?;
+        let config = self.effective_config(platform)?;
+        let out_dir_override = self.resolve_out_dir(&project_dir);
+        let bundle_options = BundleOptions {
+            out_dir: out_dir_override.clone(),
+            no_sign: self.no_sign,
+        };
 
-        let compiled = self.stage_compile(platform, &project_dir)?;
+        if let Some(ref target) = self.target {
+            compile::validate_target_triple(target)?;
+        }
 
-        let mut hook_env = HookEnv::new(&self.config, platform, self.config.build.profile_name())
+        // Reject a bad build config, format, category, or partial signing credentials
+        // now rather than after paying for a full release build.
+        config.validate_build()?;
+        bundler::validate_for_with_options(&config, platform, &project_dir, &bundle_options)?;
+
+        let compiled =
+            self.stage_compile(&config, platform, &project_dir, out_dir_override.as_deref())?;
+
+        let mut hook_env = HookEnv::new(&config, platform, config.build.profile_name())
             .with_binary_path(compiled.hook_binary_path())
             .with_target_triple(compiled.target_triple());
         self.run_hooks(HookStage::PostCompile, platform, &hook_env, &project_dir)?;
 
-        let icon_output = self.stage_icons(platform, &project_dir)?;
+        let icon_output = self.stage_icons(&config, platform, &project_dir)?;
         self.run_hooks(HookStage::PreBundle, platform, &hook_env, &project_dir)?;
 
-        let bundled =
-            self.stage_bundle(platform, &project_dir, compiled, &icon_output.icon_paths)?;
+        let bundled = self.stage_bundle(
+            &config,
+            platform,
+            &project_dir,
+            compiled,
+            &icon_output.icon_paths,
+            &bundle_options,
+        )?;
         if let Some(first_artifact) = bundled.first() {
             hook_env = hook_env.with_bundle_path(&first_artifact.path);
         }
         self.run_hooks(HookStage::PostBundle, platform, &hook_env, &project_dir)?;
 
-        self.stage_sign(platform, &project_dir, &bundled)?;
+        self.stage_sign(&config, platform, &project_dir, &bundled)?;
         self.run_hooks(HookStage::PostSign, platform, &hook_env, &project_dir)?;
 
-        let outputs = self.stage_package(platform, bundled)?;
+        let ship_dir = self.effective_ship_dir(&project_dir);
+        let outputs = self.stage_package(platform, bundled, &ship_dir)?;
         for output in &outputs {
             hook_env = hook_env.with_package_path(&output.path);
         }
@@ -206,12 +343,14 @@ impl ShipPipeline {
 
     fn stage_compile(
         &self,
+        config: &ShipConfig,
         platform: Platform,
         project_dir: &Path,
+        out_dir_override: Option<&Path>,
     ) -> Result<CompiledTarget, ShipError> {
         let cancel = self.cancel_token.as_ref();
         let compile_msg = if platform == Platform::Web {
-            match web::detect_mode(project_dir, self.config.web.as_ref()) {
+            match web::detect_mode(project_dir, config.web.as_ref()) {
                 WebBuildMode::Trunk => "Compiling Web/WASM bundle with trunk",
                 WebBuildMode::Manual => "Compiling Web/WASM bundle with cargo + wasm-bindgen",
             }
@@ -220,12 +359,23 @@ impl ShipPipeline {
         };
         self.run_stage(Stage::Compile, compile_msg, || {
             if platform == Platform::Web {
-                let web_compile =
-                    web::compile_web(&self.config, project_dir, &self.progress, cancel)?;
+                let web_compile = web::compile_web(
+                    config,
+                    project_dir,
+                    out_dir_override,
+                    &self.progress,
+                    cancel,
+                )?;
                 Ok(CompiledTarget::Web(web_compile.dist_dir))
             } else {
-                let native =
-                    compile::compile(&self.config, platform, project_dir, &self.progress, cancel)?;
+                let native = compile::compile(
+                    config,
+                    platform,
+                    project_dir,
+                    self.target.as_deref(),
+                    &self.progress,
+                    cancel,
+                )?;
                 Ok(CompiledTarget::Native(native))
             }
         })
@@ -233,6 +383,7 @@ impl ShipPipeline {
 
     fn stage_icons(
         &self,
+        config: &ShipConfig,
         platform: Platform,
         project_dir: &Path,
     ) -> Result<icons::IconOutput, ShipError> {
@@ -243,7 +394,7 @@ impl ShipPipeline {
         };
         self.run_stage(Stage::Icons, icons_msg, || {
             icons::generate_icons(
-                &self.config.icons,
+                &config.icons,
                 platform,
                 project_dir,
                 &self.progress,
@@ -254,10 +405,12 @@ impl ShipPipeline {
 
     fn stage_bundle(
         &self,
+        config: &ShipConfig,
         platform: Platform,
         project_dir: &Path,
         compiled: CompiledTarget,
         icon_paths: &[PathBuf],
+        bundle_options: &BundleOptions,
     ) -> Result<Vec<BundledArtifact>, ShipError> {
         let bundle_msg = if platform == Platform::Web {
             "Assembling PWA bundle".to_string()
@@ -266,8 +419,7 @@ impl ShipPipeline {
         };
         self.run_stage(Stage::Bundle, bundle_msg, || match compiled {
             CompiledTarget::Web(dist_dir) => {
-                let size_bytes =
-                    web::assemble_pwa(&self.config, &dist_dir, icon_paths, &self.progress)?;
+                let size_bytes = web::assemble_pwa(config, &dist_dir, icon_paths, &self.progress)?;
                 Ok(vec![BundledArtifact {
                     path: dist_dir,
                     format: "web".into(),
@@ -276,12 +428,13 @@ impl ShipPipeline {
             }
             CompiledTarget::Native(compile_output) => {
                 let bundle_output = bundler::bundle(
-                    &self.config,
+                    config,
                     platform,
                     &compile_output.binary_path,
                     icon_paths,
                     &compile_output.target_triple,
                     project_dir,
+                    bundle_options,
                     &self.progress,
                 )?;
                 Ok(bundle_output
@@ -300,6 +453,7 @@ impl ShipPipeline {
 
     fn stage_sign(
         &self,
+        config: &ShipConfig,
         platform: Platform,
         project_dir: &Path,
         bundled: &[BundledArtifact],
@@ -308,8 +462,11 @@ impl ShipPipeline {
         // inside cargo-packager. Portable Windows `.exe` outputs — and `.pfx`
         // certificate-path signing on Windows — are signed here via signtool /
         // custom sign-command. Web does not use code signing.
+        if self.no_sign {
+            return self.run_stage(Stage::Sign, "Code signing skipped (--no-sign)", || Ok(()));
+        }
         let win_signing = (platform == Platform::Windows)
-            .then(|| windows::resolve_signing(self.config.windows.as_ref(), project_dir));
+            .then(|| windows::resolve_signing(config.windows.as_ref(), project_dir));
         let sign_message = if platform == Platform::Web {
             "Code signing not applicable for Web"
         } else if win_signing
@@ -330,7 +487,7 @@ impl ShipPipeline {
                     if needs_post_sign {
                         windows::sign_artifact(
                             &item.path,
-                            &self.config.package.name,
+                            &config.package.name,
                             signing,
                             &self.progress,
                             self.cancel_token.as_ref(),
@@ -346,17 +503,18 @@ impl ShipPipeline {
         &self,
         platform: Platform,
         bundled: Vec<BundledArtifact>,
+        ship_dir: &Path,
     ) -> Result<Vec<PackageOutput>, ShipError> {
         // Packaging (DMG, etc.) was also done in the bundle stage by cargo-packager
-        // when formats like "dmg" are requested. This stage computes sizes and emits
-        // final package outputs.
+        // when formats like "dmg" are requested. This stage computes sizes,
+        // optionally emits SHA256SUMS.txt, and returns final package outputs.
         let package_msg = if platform == Platform::Web {
             "Finalizing Web/PWA bundle"
         } else {
             "Finalizing packages"
         };
         self.run_stage(Stage::Package, package_msg, || {
-            Ok(bundled
+            let mut outputs: Vec<PackageOutput> = bundled
                 .into_iter()
                 .map(|item| {
                     let size_bytes = item
@@ -369,7 +527,14 @@ impl ShipPipeline {
                         size_bytes,
                     }
                 })
-                .collect())
+                .collect();
+
+            if self.checksums && !outputs.is_empty() {
+                let sums = write_checksums(ship_dir, &outputs, platform, &self.progress)?;
+                outputs.push(sums);
+            }
+
+            Ok(outputs)
         })
     }
 
@@ -378,6 +543,9 @@ impl ShipPipeline {
     /// Useful for previewing the pipeline, debugging config, and testing.
     /// Build tools can use this to show a preview before the user commits.
     pub fn dry_run(&self, platform: Platform) -> Vec<PipelineStep> {
+        let effective = self
+            .effective_config(platform)
+            .unwrap_or_else(|_| self.config.clone());
         let [
             compile_desc,
             icons_desc,
@@ -385,9 +553,9 @@ impl ShipPipeline {
             sign_desc,
             package_desc,
         ] = if platform == Platform::Web {
-            self.web_dry_run_descriptions()
+            self.web_dry_run_descriptions(&effective)
         } else {
-            self.native_dry_run_descriptions(platform)
+            self.native_dry_run_descriptions(&effective, platform)
         };
 
         let step =
@@ -395,7 +563,7 @@ impl ShipPipeline {
                 stage,
                 description,
                 hooks_after: hook_stage
-                    .map(|hs| self.config.hooks.resolve(hs, platform).to_vec())
+                    .map(|hs| effective.hooks.resolve(hs, platform).to_vec())
                     .unwrap_or_default(),
             };
 
@@ -408,29 +576,31 @@ impl ShipPipeline {
         ]
     }
 
-    fn native_dry_run_descriptions(&self, platform: Platform) -> [String; 5] {
+    fn native_dry_run_descriptions(&self, config: &ShipConfig, platform: Platform) -> [String; 5] {
         let mut details = Vec::new();
-        if let Some(pkg) = self.config.build.package() {
+        if let Some(pkg) = config.build.package() {
             details.push(format!("-p {pkg}"));
         }
-        if let Some(example) = self.config.build.example() {
+        if let Some(example) = config.build.example() {
             details.push(format!("--example {example}"));
         }
-        let profile = self.config.build.profile_name();
+        let profile = config.build.profile_name();
         if profile != "release" {
             details.push(format!("--profile {profile}"));
         }
-        if self.config.build.no_default_features {
+        if let Some(ref target) = self.target {
+            details.push(format!("--target {target}"));
+        } else if platform == Platform::Macos && config.package.universal_binary {
+            details.push("universal (aarch64 + x86_64)".into());
+        }
+        if config.build.no_default_features {
             details.push("--no-default-features".into());
         }
-        if self.config.build.all_features {
+        if config.build.all_features {
             details.push("--all-features".into());
         }
-        if !self.config.build.features.is_empty() {
-            details.push(format!(
-                "--features {}",
-                self.config.build.features.join(",")
-            ));
+        if !config.build.features.is_empty() {
+            details.push(format!("--features {}", config.build.features.join(",")));
         }
         let compile_desc = if details.is_empty() {
             "Compile with cargo build".to_string()
@@ -438,27 +608,50 @@ impl ShipPipeline {
             format!("Compile with cargo build ({})", details.join(" "))
         };
 
+        let bundle_desc = match config.formats_for(platform) {
+            Ok(fmts) if !fmts.is_empty() => {
+                format!("Bundle for {} ({})", platform.as_str(), fmts.join(", "))
+            }
+            _ => format!("Bundle for {}", platform.as_str()),
+        };
+
+        let sign_desc = if self.no_sign {
+            "Code signing skipped (--no-sign)".into()
+        } else {
+            "Code signing".into()
+        };
+
+        let mut package_desc = if let Some(ref out_dir) = self.output_dir {
+            format!("Create distributable package in {}", out_dir.display())
+        } else {
+            "Create distributable package".into()
+        };
+        if self.checksums {
+            package_desc.push_str(" + SHA256SUMS.txt");
+        }
+
         [
             compile_desc,
             "Generate platform icons from source PNG".into(),
-            format!("Bundle for {}", platform.as_str()),
-            "Code signing".into(),
-            "Create distributable package".into(),
+            bundle_desc,
+            sign_desc,
+            package_desc,
         ]
     }
 
-    fn web_dry_run_descriptions(&self) -> [String; 5] {
+    fn web_dry_run_descriptions(&self, config: &ShipConfig) -> [String; 5] {
         let project_dir = self
             .project_dir
             .clone()
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
 
-        let web_cfg = self.config.web.as_ref();
+        let web_cfg = config.web.as_ref();
         let mode = web::detect_mode(&project_dir, web_cfg);
         let optimize = web_cfg.is_none_or(|w| w.optimize);
         let service_worker = web_cfg.is_some_and(|w| w.service_worker);
-        let out_dir = web::output_dir(&project_dir);
+        let out_dir_override = self.resolve_out_dir(&project_dir);
+        let out_dir = web::output_dir(&project_dir, out_dir_override.as_deref());
 
         let compile_desc = match mode {
             WebBuildMode::Trunk => "Compile WASM bundle with trunk build --release".into(),
@@ -474,12 +667,17 @@ impl ShipPipeline {
             "Assemble PWA bundle (manifest.json, icons)".into()
         };
 
+        let mut package_desc = format!("Emit Web/PWA bundle at {}", out_dir.display());
+        if self.checksums {
+            package_desc.push_str(" + SHA256SUMS.txt");
+        }
+
         [
             compile_desc,
             "Generate web/PWA icons (192x192, 512x512, 32x32 favicon)".into(),
             bundle_desc,
             "Code signing skipped (not applicable for Web)".into(),
-            format!("Emit Web/PWA bundle at {}", out_dir.display()),
+            package_desc,
         ]
     }
 
@@ -569,4 +767,129 @@ pub(crate) fn dir_size_bytes(dir: &Path) -> Result<u64, ShipError> {
     }
 
     Ok(total)
+}
+
+/// Write `SHA256SUMS.txt` into `out_dir` containing SHA-256 digests for all
+/// built artifacts (hashing individual regular files inside directory bundles
+/// such as `.app` or `web/` with relative forward-slash paths so standard
+/// `sha256sum -c SHA256SUMS.txt` verification succeeds).
+pub(crate) fn write_checksums(
+    out_dir: &Path,
+    outputs: &[PackageOutput],
+    platform: Platform,
+    progress: &Option<ProgressCallback>,
+) -> Result<PackageOutput, ShipError> {
+    fs::create_dir_all(out_dir).map_err(|source| ShipError::Io {
+        path: Some(out_dir.to_path_buf()),
+        source,
+    })?;
+
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    for output in outputs {
+        collect_checksum_files(out_dir, &output.path, &mut files)?;
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.dedup_by(|a, b| a.0 == b.0);
+
+    let mut content = String::new();
+    for (rel_name, abs_path) in &files {
+        let digest = sha256_file_streaming(abs_path)?;
+        content.push_str(&digest);
+        content.push_str("  ");
+        content.push_str(rel_name);
+        content.push('\n');
+    }
+
+    let sums_path = out_dir.join("SHA256SUMS.txt");
+    fs::write(&sums_path, content.as_bytes()).map_err(|source| ShipError::Io {
+        path: Some(sums_path.clone()),
+        source,
+    })?;
+
+    emit_output(
+        progress,
+        format!("Wrote SHA-256 checksums to {}", sums_path.display()),
+    );
+
+    Ok(PackageOutput {
+        path: sums_path,
+        format: "sha256sums".into(),
+        platform,
+        size_bytes: u64::try_from(content.len()).unwrap_or(u64::MAX),
+    })
+}
+
+fn collect_checksum_files(
+    base_dir: &Path,
+    path: &Path,
+    out: &mut Vec<(String, PathBuf)>,
+) -> Result<(), ShipError> {
+    let meta = fs::symlink_metadata(path).map_err(|source| ShipError::Io {
+        path: Some(path.to_path_buf()),
+        source,
+    })?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_file() {
+        let rel = checksum_display_path(base_dir, path);
+        out.push((rel, path.to_path_buf()));
+    } else if meta.is_dir() {
+        let entries = fs::read_dir(path).map_err(|source| ShipError::Io {
+            path: Some(path.to_path_buf()),
+            source,
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|source| ShipError::Io {
+                path: Some(path.to_path_buf()),
+                source,
+            })?;
+            collect_checksum_files(base_dir, &entry.path(), out)?;
+        }
+    }
+    Ok(())
+}
+
+fn checksum_display_path(base_dir: &Path, file: &Path) -> String {
+    let stripped = file
+        .strip_prefix(base_dir)
+        .ok()
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            let canon_base = fs::canonicalize(base_dir).ok()?;
+            let canon_file = fs::canonicalize(file).ok()?;
+            canon_file
+                .strip_prefix(&canon_base)
+                .ok()
+                .map(Path::to_path_buf)
+        });
+    let rel = stripped
+        .as_deref()
+        .unwrap_or_else(|| file.file_name().map(Path::new).unwrap_or(file));
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn sha256_file_streaming(path: &Path) -> Result<String, ShipError> {
+    let mut file = fs::File::open(path).map_err(|source| ShipError::Io {
+        path: Some(path.to_path_buf()),
+        source,
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buf).map_err(|source| ShipError::Io {
+            path: Some(path.to_path_buf()),
+            source,
+        })?;
+        if read == 0 {
+            break;
+        }
+        if let Some(chunk) = buf.get(..read) {
+            hasher.update(chunk);
+        }
+    }
+    Ok(hex::encode(hasher.finalize()))
 }

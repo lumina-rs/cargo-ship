@@ -2,9 +2,72 @@
 
 use crate::config::{Platform, ShipConfig};
 use crate::error::ShipError;
-use crate::process::{CancelToken, ProgressCallback, emit_output, emit_warning, run_checked};
+use crate::process::{
+    CancelToken, ProgressCallback, emit_output, emit_warning, run_checked, suppress_console_window,
+};
 use crate::tool_env::{tool_command, which_tool};
+use serde::Deserialize;
 use std::path::{Path, PathBuf};
+
+/// Subset of `cargo metadata --no-deps --format-version 1` JSON used by `cargo-ship`.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct CargoMetadata {
+    /// Resolved Cargo target directory (honors `CARGO_TARGET_DIR` and `.cargo/config.toml`).
+    pub target_directory: PathBuf,
+    /// Packages in the workspace/crate.
+    #[serde(default)]
+    pub packages: Vec<CargoMetadataPackage>,
+}
+
+/// Subset of a package entry from `cargo metadata --no-deps --format-version 1`.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct CargoMetadataPackage {
+    /// Cargo package name.
+    pub name: String,
+    /// Cargo package version (already workspace-inherited by Cargo).
+    pub version: String,
+    /// Absolute path to this package's `Cargo.toml`.
+    pub manifest_path: PathBuf,
+    /// Optional `package.default-run` binary name.
+    pub default_run: Option<String>,
+    /// Targets declared in this package.
+    #[serde(default)]
+    pub targets: Vec<CargoMetadataTarget>,
+}
+
+/// Subset of a target entry from `cargo metadata --no-deps --format-version 1`.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct CargoMetadataTarget {
+    /// Target name.
+    pub name: String,
+    /// Target kinds (e.g. `["bin"]`, `["lib"]`, `["example"]`).
+    #[serde(default)]
+    pub kind: Vec<String>,
+}
+
+/// Query `cargo metadata --no-deps --format-version 1` for `project_dir`.
+///
+/// Returns `None` if `project_dir/Cargo.toml` does not exist, `cargo` cannot
+/// be executed, or the manifest cannot be queried (e.g. incomplete stub
+/// manifests in unit tests), allowing callers to fall back gracefully.
+pub(crate) fn query_cargo_metadata(project_dir: &Path) -> Option<CargoMetadata> {
+    let manifest = project_dir.join("Cargo.toml");
+    if !manifest.is_file() {
+        return None;
+    }
+
+    let mut cmd = tool_command("cargo");
+    cmd.args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(project_dir);
+    suppress_console_window(&mut cmd);
+
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    serde_json::from_slice(&output.stdout).ok()
+}
 
 /// Result of the compilation stage.
 #[derive(Debug, Clone)]
@@ -33,11 +96,20 @@ fn host_linux_triple() -> &'static str {
     }
 }
 
+/// The default Windows target triple for the current host.
+fn host_windows_triple() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "aarch64-pc-windows-msvc"
+    } else {
+        "x86_64-pc-windows-msvc"
+    }
+}
+
 /// Get the single-arch target triple for a platform.
 pub(crate) fn target_triple(platform: Platform) -> &'static str {
     match platform {
         Platform::Macos => host_macos_triple(),
-        Platform::Windows => "x86_64-pc-windows-msvc",
+        Platform::Windows => host_windows_triple(),
         Platform::Linux => host_linux_triple(),
         Platform::Web => "wasm32-unknown-unknown",
     }
@@ -89,18 +161,29 @@ fn enclosing_workspace_root(project_dir: &Path) -> Option<PathBuf> {
 
 /// Where cargo writes build artifacts for `project_dir`.
 ///
-/// `CARGO_TARGET_DIR` relocates cargo's output, so looking only in
-/// `<project>/target` would miss the binary entirely for anyone who sets it.
-/// For workspace members, Cargo writes into the enclosing workspace root's
-/// `target/` directory. Note cargo also honours `build.target-dir` in
-/// `.cargo/config.toml`, which is not read here.
+/// Resolution order matches Cargo itself:
+/// 1. `CARGO_TARGET_DIR` environment variable when set and non-empty.
+/// 2. `cargo metadata --no-deps --format-version 1` `target_directory`, which
+///    accurately honors `.cargo/config.toml` `build.target-dir` and workspace
+///    roots.
+/// 3. Fallback: enclosing workspace root's `target/` (or `<project_dir>/target`)
+///    when `Cargo.toml` is absent or `cargo metadata` cannot run.
 pub(crate) fn target_dir(project_dir: &Path) -> PathBuf {
-    match std::env::var_os("CARGO_TARGET_DIR") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => enclosing_workspace_root(project_dir)
-            .unwrap_or_else(|| project_dir.to_path_buf())
-            .join("target"),
+    if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
     }
+
+    if let Some(meta) = query_cargo_metadata(project_dir)
+        && !meta.target_directory.as_os_str().is_empty()
+    {
+        return meta.target_directory;
+    }
+
+    enclosing_workspace_root(project_dir)
+        .unwrap_or_else(|| project_dir.to_path_buf())
+        .join("target")
 }
 
 /// Build the argument list passed to `cargo` for `config` and `triple`.
@@ -170,11 +253,34 @@ pub(crate) fn expected_binary_path(
     dir.join(binary_filename(config.effective_binary_name(), triple))
 }
 
-/// Run the compilation stage with optional cooperative cancellation.
+/// Validate an explicit target triple override before passing it to `cargo`.
+pub(crate) fn validate_target_triple(triple: &str) -> Result<&str, ShipError> {
+    let trimmed = triple.trim();
+    if trimmed.is_empty() {
+        return Err(ShipError::Config {
+            message: "--target must not be empty".into(),
+        });
+    }
+    if trimmed.starts_with('-')
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+    {
+        return Err(ShipError::Config {
+            message: format!(
+                "invalid target triple \"{triple}\" (must not contain whitespace, path separators, or start with '-')"
+            ),
+        });
+    }
+    Ok(trimmed)
+}
+
+/// Run the compilation stage with optional target override and cooperative cancellation.
 pub(crate) fn compile(
     config: &ShipConfig,
     platform: Platform,
     project_dir: &Path,
+    target_override: Option<&str>,
     progress: &Option<ProgressCallback>,
     cancel: Option<&CancelToken>,
 ) -> Result<CompileOutput, ShipError> {
@@ -183,9 +289,19 @@ pub(crate) fn compile(
     }
 
     config.validate_build()?;
+    let target_override = match target_override {
+        Some(raw) => Some(validate_target_triple(raw)?),
+        None => None,
+    };
     warn_on_unoptimized_profile(config, project_dir, progress);
 
-    if platform == Platform::Macos && config.package.universal_binary {
+    if let Some(triple) = target_override {
+        let binary_path = compile_single(config, triple, project_dir, progress, cancel)?;
+        Ok(CompileOutput {
+            binary_path,
+            target_triple: triple.to_string(),
+        })
+    } else if platform == Platform::Macos && config.package.universal_binary {
         compile_universal(config, project_dir, progress, cancel)
     } else {
         let triple = target_triple(platform);
@@ -461,6 +577,7 @@ mod tests {
             &config,
             Platform::host(),
             Path::new("."),
+            None,
             &None,
             Some(&token),
         )
@@ -778,7 +895,7 @@ features = ["shipped"]
         )
         .expect("parse Ship.toml");
 
-        let out = compile(&cfg, Platform::host(), root, &None, None)
+        let out = compile(&cfg, Platform::host(), root, None, &None, None)
             .expect("workspace compile with custom profile and features should succeed");
         assert!(
             out.binary_path.is_file(),
@@ -849,7 +966,7 @@ no-default-features = true
         )
         .expect("parse Ship.toml");
 
-        let out = compile(&cfg, Platform::host(), root, &None, None)
+        let out = compile(&cfg, Platform::host(), root, None, &None, None)
             .expect("example compile with no-default-features should succeed");
         assert!(out.binary_path.is_file());
         assert_eq!(
@@ -871,5 +988,54 @@ no-default-features = true
             out.binary_path.parent().map(std::path::Path::to_path_buf)
         );
         assert_eq!(packager_cfg.product_name, "Showcase Demo");
+    }
+
+    #[test]
+    fn target_dir_honors_cargo_config_toml_build_target_dir() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".cargo")).expect("mkdir .cargo");
+        std::fs::create_dir_all(root.join("src")).expect("mkdir src");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"custom-target-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )
+        .expect("write Cargo.toml");
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+        std::fs::write(
+            root.join(".cargo/config.toml"),
+            "[build]\ntarget-dir = \"custom-target\"\n",
+        )
+        .expect("write .cargo/config.toml");
+
+        let resolved = target_dir(root);
+        let expected = std::fs::canonicalize(root)
+            .unwrap_or_else(|_| root.to_path_buf())
+            .join("custom-target");
+        let resolved_canon = resolved
+            .parent()
+            .and_then(|p| std::fs::canonicalize(p).ok())
+            .map(|p| p.join("custom-target"))
+            .unwrap_or(resolved);
+        assert_eq!(resolved_canon, expected);
+    }
+
+    #[test]
+    fn windows_target_triple_matches_host_arch_and_validates_target_overrides() {
+        let win = target_triple(Platform::Windows);
+        if cfg!(target_arch = "aarch64") {
+            assert_eq!(win, "aarch64-pc-windows-msvc");
+        } else {
+            assert_eq!(win, "x86_64-pc-windows-msvc");
+        }
+
+        assert_eq!(
+            validate_target_triple("aarch64-pc-windows-msvc").unwrap(),
+            "aarch64-pc-windows-msvc"
+        );
+        assert!(validate_target_triple("").is_err());
+        assert!(validate_target_triple("   ").is_err());
+        assert!(validate_target_triple("--release").is_err());
+        assert!(validate_target_triple("x86_64/evil").is_err());
     }
 }

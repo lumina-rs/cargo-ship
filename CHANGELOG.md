@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- App Store Connect API Key notarization for macOS via `[macos]` (`api-key-path`, `api-key-id`, `api-issuer`) and `SHIP_APPLE_API_KEY_PATH` / `SHIP_APPLE_API_KEY_ID` / `SHIP_APPLE_API_ISSUER` environment variables (taking precedence over config), alongside existing Apple ID notarization, with fail-fast validation errors on partial credentials and config warnings when API key fields are committed in `Ship.toml`.
+- Custom macOS `Info.plist` fragment merging (`[macos].info-plist`), background/menu-bar app toggle (`[macos].background-app` → `LSUIElement`), and automatic default hardened-runtime entitlements plist generation whenever macOS signing is enabled without a user-supplied `[macos].entitlements`.
+- Ephemeral macOS keychain `.p12` certificate import (`MACOS_CERTIFICATE_BASE64` + `MACOS_CERTIFICATE_PASSWORD`), App Store Connect `.p8` key decoding (`APPLE_API_KEY_BASE64`), and `if: always()` cleanup steps in `cargo ship ci github`.
+- Per-run build override flags on `cargo ship build` and `cargo ship dry-run` (`--format`, `--no-universal`, `--no-sign`, `--profile`, `--target`, `--output-dir`, `--checksums`) plus matching `ShipPipeline` builder methods (`formats`, `no_universal`, `no_sign`, `profile`, `target`, `output_dir`, `checksums`), including local `SHA256SUMS.txt` generation.
+- Automatic `package.version` and `package.binary-name` inheritance from `Cargo.toml` (including `{ workspace = true }` and `[build].package` members) when omitted in standalone `Ship.toml`, plus `cargo metadata --no-deps --format-version 1` target-directory resolution honoring `.cargo/config.toml` `build.target-dir`.
+- Host-architecture detection on Windows (`aarch64-pc-windows-msvc` on ARM64, `x86_64-pc-windows-msvc` on x64) instead of hardcoding x86_64.
+- Homebrew Cask distribution support via `[distribute.homebrew]` (`DistributeConfig`, `HomebrewConfig`: `tap`, optional `token`, `cask-name`, `commit-message`), `--homebrew-tap <owner/repo>` on `cargo ship ci github`, a `homebrew` release job in `.github/workflows/release.yml` pushing `Casks/<token>.rb` using `HOMEBREW_TAP_TOKEN`, and the pure-Rust `cargo_ship::ci::render_homebrew_cask` / `HomebrewCaskSpec` API.
+
+### Fixed
+- Resolved `SHIP_MACOS_SIGNING_IDENTITY`, `SHIP_APPLE_*`, and `SHIP_APPLE_API_*` environment variables in `build_macos_config` even when `[macos]` is omitted from `Ship.toml` (previously dropped silently).
+- Resolved relative `[macos].entitlements` paths against `project_dir` consistently with other config paths.
+
 ## [0.1.2] - 2026-12-18
 
 ### Added

@@ -94,12 +94,13 @@ compile ──▶ [post-compile] ──▶ icons ──▶ [pre-bundle] ──�
 - [x] **macOS dual compile**: Build for both `aarch64-apple-darwin` and `x86_64-apple-darwin` when `universal_binary = true`
 - [x] **Universal binary creation**: Invoke `lipo -create` to merge both architectures into `target/universal-apple-darwin/release/`
 - [x] **Streaming output & cancellation**: `src/process.rs` pipes stdout/stderr live into `PipelineEvent::Output` for `cargo build`, `lipo`, `iconutil`, and hooks, and honours `CancelToken` (returning `ShipError::Cancelled`)
-- [x] **Build output discovery**: Locate compiled binary in `target/<triple>/release/` (with `.exe` on Windows), honouring `CARGO_TARGET_DIR` across `compile`, `icons`, and `bundler` (`build.target-dir` in `.cargo/config.toml` is still not read)
+- [x] **Build output discovery**: Locate compiled binary in `target/<triple>/release/` (with `.exe` on Windows), honouring `CARGO_TARGET_DIR` and `.cargo/config.toml` `build.target-dir` (via `cargo metadata --no-deps --format-version 1` with workspace-root fallback) across `compile`, `icons`, and `bundler`
 
 ### Remaining work
 - [x] **Workspace & Cargo build knobs (`[build]`)**: `package` (`-p`), `--bin` scoping, `example` (`--example`), `profile` (`--profile` with `inherits` profile-warning checks), `features` / `no-default-features` / `all-features`, and workspace-member `target/` resolution
 - [x] **Tests**: Command construction verification (`cargo_build_args`, `trunk_build_args`, `expected_binary_path`) plus end-to-end workspace/profile/feature/example compile tests
-- [ ] **Auto-detect binary name**: Infer `binary-name` from `Cargo.toml` when omitted
+- [x] **Auto-detect binary name & version**: Inherit omitted `package.version` and `package.binary-name` from `Cargo.toml` in standalone `Ship.toml` as well as `[package.metadata.ship]`
+- [x] **CLI & library build overrides**: `--format`, `--no-universal`, `--no-sign`, `--profile`, `--target` (plus host-arch detection on Windows), `--output-dir`, and `--checksums` on `cargo ship build`/`dry-run` and `ShipPipeline`
 
 ## Phase 3: Icon Generation
 **Status**: Complete
@@ -135,7 +136,8 @@ This phase is primarily **integration code** — constructing `cargo_packager::C
 - [x] **Tests**: Config construction unit tests, integration test for pipeline error propagation
 
 ### Remaining work
-- [ ] **Entitlements**: Generate default hardened-runtime entitlements if not user-provided
+- [x] **Entitlements**: Generate default hardened-runtime entitlements plist automatically when signing without a user-provided `[macos].entitlements`
+- [x] **Custom `Info.plist` & background apps**: Wire `[macos].info-plist` (merged plist fragment) and `[macos].background-app` (`LSUIElement`)
 - [x] **DMG customization**: Wire `DmgConfig` (`[macos.dmg]`: background image, window size/position, app & `/Applications` icon positions) and `[macos].formats` from Ship.toml
 
 ### Phase 4.2: Windows Distribution
@@ -175,10 +177,10 @@ builds Debian archives in pure Rust, so this needs no `dpkg` on the host.
 ### Phase 4.4: Signing & Notarization (macOS extras beyond cargo-packager)
 **Status**: Partial (credentials wired, not end-to-end tested)
 
-- [x] **cargo-packager signing**: `MacOsConfig.signing_identity` wired from config/env var
-- [x] **Notarization credentials**: `MacOsNotarizationCredentials::AppleId` wired from env vars (`SHIP_APPLE_ID`, `SHIP_APPLE_PASSWORD`, `SHIP_APPLE_TEAM_ID`)
-- [x] **Credential sources**: Env vars → config file → skip
-- [ ] **Windows signtool**: Check if cargo-packager's WindowsConfig handles signing; if not, invoke signtool after packaging
+- [x] **cargo-packager signing**: `MacOsConfig.signing_identity` wired from config/env var (works even when `[macos]` is omitted)
+- [x] **Notarization credentials**: `MacOsNotarizationCredentials::ApiKey` (`SHIP_APPLE_API_KEY_PATH`, `SHIP_APPLE_API_KEY_ID`, `SHIP_APPLE_API_ISSUER` / `[macos].api-key-*`) and `MacOsNotarizationCredentials::AppleId` (`SHIP_APPLE_ID`, `SHIP_APPLE_PASSWORD`, `SHIP_APPLE_TEAM_ID`) with fail-fast partial-credential validation
+- [x] **Credential sources**: Env vars → config file → skip (or `--no-sign`)
+- [x] **Windows signtool**: Auto-discovery + `.pfx` / thumbprint / TSP / custom `sign-command` wired for portable `.exe` and installers
 - [ ] **End-to-end testing**: Test with real signing identity and notarization credentials
 
 ## Phase 5: WASM / Web Distribution
@@ -213,7 +215,8 @@ builds Debian archives in pure Rust, so this needs no `dpkg` on the host.
 **Status**: Complete
 **Goal**: Generate platform-matrix CI workflows.
 
-- [x] **`cargo ship ci github`**: Generate `.github/workflows/release.yml` (pure-Rust renderer, zero extra dependencies) — matrix of macOS/Windows/Linux/Web runners tailored to `ShipConfig`, `cargo install cargo-ship-cli --locked`, `cargo ship build`, artifact staging (including `ditto` zipping of `.app` bundles and `APPIMAGE_EXTRACT_AND_RUN=1`), `SHA256SUMS.txt`, and upload to GitHub Releases
+- [x] **`cargo ship ci github`**: Generate `.github/workflows/release.yml` (pure-Rust renderer, zero extra dependencies) — matrix of macOS/Windows/Linux/Web runners tailored to `ShipConfig`, conditional ephemeral macOS keychain `.p12` import & `if: always()` cleanup, App Store Connect API key decoding, `cargo install cargo-ship-cli --locked`, `cargo ship build`, artifact staging (including `ditto` zipping of `.app` bundles and `APPIMAGE_EXTRACT_AND_RUN=1`), `SHA256SUMS.txt`, upload to GitHub Releases, and optional `homebrew` Cask publishing job (`[distribute.homebrew]` / `--homebrew-tap`)
+- [x] **Homebrew Cask renderer**: Pure-Rust `cargo_ship::ci::render_homebrew_cask` + `HomebrewCaskSpec` with Ruby escaping and syntax verification
 - [x] **`cargo ship ci gitlab`**: Generate `.gitlab-ci.yml` equivalent with per-platform build jobs, Generic Package Registry upload via `CI_JOB_TOKEN`, and GitLab Release creation via `release-cli`
 - [x] **Secret documentation**: Generated workflows include comments listing which repository secrets / CI variables to configure for the selected platforms
 - [x] **Tests**: Unit and CLI integration tests verifying YAML validity, platform inference, universal binary / Web tailoring, overwrite protection, and secret wiring

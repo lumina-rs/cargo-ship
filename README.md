@@ -46,15 +46,15 @@ The bundling engine is [cargo-packager](https://github.com/crabnebula-dev/cargo-
 | WASM / PWA target | No | Yes (Trunk or wasm-bindgen + PWA) |
 | Portable Windows `.exe` (icon, manifest, version info) | No | Yes (`editpe` + `signtool`) |
 | `.rpm`, Flatpak | No | Planned |
-| CI workflow template generation (`cargo ship ci github \| gitlab`) | No | Yes |
+| CI workflow template generation (`cargo ship ci github \| gitlab`) + Homebrew Cask | No | Yes |
 
 If `cargo-packager` alone covers your needs, use it directly — it's excellent. `cargo-ship` wraps it to provide the full pipeline from source to distributable artifact.
 
 ## Platform Status
 
 - **Linux (`.deb`, AppImage, pacman):** verified end-to-end (pure-Rust `.deb` packaging, hicolor icons, `.desktop` entry with `StartupNotify=true`, AppImage with automatic `AppRun` `0755` permission fixup).
-- **macOS (`.app`, `.dmg`, universal binary):** `.app` bundling (including spaced display names via `binary-name` and optional icons) verified end-to-end; `.dmg`, `lipo`, codesigning, and Apple ID notarization credentials are wired through `cargo-packager`.
-- **Windows (portable `.exe`, NSIS, WiX MSI):** portable `.exe` verified end-to-end on Windows (stages `<Product>.exe` under `target/ship/`, embeds multi-res `.ico`, PerMonitorV2 DPI-aware + UTF-8 manifest, and `VS_VERSION_INFO` in pure Rust via `editpe`, and supports `signtool.exe` / `.pfx` / custom `sign-command`). NSIS (`[windows.nsis]`) and WiX (`[windows.wix]`) config mapping and automatic `.ico` installer icon wiring are wired through `cargo-packager`.
+- **macOS (`.app`, `.dmg`, universal binary):** `.app` bundling (including spaced display names via `binary-name`, custom `Info.plist` fragments, `LSUIElement` background apps, and optional icons) verified end-to-end; `.dmg`, `lipo`, codesigning with automatic default hardened-runtime entitlements, Apple ID and App Store Connect API Key notarization, and GitHub Actions ephemeral keychain import + Homebrew Cask publishing are wired through `cargo-packager` and `cargo ship ci github`.
+- **Windows (portable `.exe`, NSIS, WiX MSI):** portable `.exe` verified end-to-end on Windows (stages `<Product>.exe` under `target/ship/`, embeds multi-res `.ico`, PerMonitorV2 DPI-aware + UTF-8 manifest, and `VS_VERSION_INFO` in pure Rust via `editpe`, and supports `signtool.exe` / `.pfx` / custom `sign-command`). Host architecture (`x86_64` / `aarch64`) is auto-detected and overridable with `--target`. NSIS (`[windows.nsis]`) and WiX (`[windows.wix]`) config mapping and automatic `.ico` installer icon wiring are wired through `cargo-packager`.
 - **Web (WASM / PWA):** implemented (`src/web/`) — auto-detects Trunk (`data-trunk` in `index.html`) or runs `cargo build --target wasm32-unknown-unknown` + `wasm-bindgen` + optional `wasm-opt -Oz`, copies web icons, writes `manifest.json`, and optionally emits a cache-first `sw.js`.
 
 ## Quick Start
@@ -84,8 +84,10 @@ This creates a `Ship.toml` with defaults drawn from your `Cargo.toml`. A full ex
 [package]
 name = "My App"
 # Compiled Cargo binary name when it differs from the display name
+# (optional — inferred automatically from Cargo.toml when omitted)
 binary-name = "my-app"
 identifier = "com.example.my-app"
+# Optional — inherited automatically from Cargo.toml when omitted
 version = "0.1.0"
 description = "A desktop application"
 authors = ["Your Name"]
@@ -118,10 +120,21 @@ source = "assets/icon-1024.png"
 formats = ["app", "dmg"]
 minimum-system-version = "12.0"
 category = "public.app-category.developer-tools"
-# Code signing (prefer SHIP_* env vars in CI; set to "-" for ad-hoc signing)
+# Custom Info.plist fragment merged into the bundle's Info.plist (e.g. usage descriptions)
+# info-plist = "assets/Info.extra.plist"
+# Set LSUIElement = true for menu-bar / background apps
+# background-app = false
+# Custom entitlements plist (auto-generated with hardened-runtime defaults when signing without one)
+# entitlements = "assets/entitlements.plist"
+# Code signing & notarization (prefer SHIP_* env vars in CI; set identity to "-" for ad-hoc)
 # signing-identity = "Developer ID Application: Name (TEAMID)"
+# Apple ID notarization:
 # apple-id = "you@example.com"
 # team-id = "TEAMID"
+# Or App Store Connect API Key notarization (recommended for CI):
+# api-key-path = "keys/AuthKey_ABC123.p8"
+# api-key-id = "ABC123"
+# api-issuer = "00000000-0000-0000-0000-000000000000"
 
 [macos.dmg]
 # background = "assets/dmg-bg.png"
@@ -214,6 +227,13 @@ role = "editor"
 schemes = ["my-app"]
 name = "My App URL"
 role = "viewer"
+
+[distribute.homebrew]
+tap = "your-org/homebrew-tap"
+# Optional overrides (defaults derived from package.binary-name / package.name)
+token = "my-app"
+cask-name = "My App"
+commit-message = "Update {token} to {version}"
 ```
 
 All keys are kebab-case and unknown keys are rejected (`deny_unknown_fields`), so typos fail loudly instead of being silently ignored.
@@ -245,8 +265,11 @@ cargo ship doctor --platform macos             # Check one platform
 cargo ship dry-run                             # Preview stages and hooks without running
 cargo ship build                               # Run the full pipeline for the host OS
 cargo ship build --platform linux              # Target an explicit platform
+cargo ship build --format app --no-universal --no-sign   # Fast local unsigned .app build
+cargo ship build --profile dist --target aarch64-pc-windows-msvc --output-dir ./dist --checksums
 cargo ship build -d path/to/crate -c Ship.toml # Explicit project dir / config path
 cargo ship ci github                           # Generate .github/workflows/release.yml
+cargo ship ci github --homebrew-tap org/homebrew-tap  # Include Homebrew Cask publish job
 cargo ship ci gitlab                           # Generate .gitlab-ci.yml
 cargo ship ci github --stdout                  # Preview workflow YAML without writing
 ```
@@ -335,9 +358,12 @@ Signing and notarization credentials should be supplied via environment variable
 
 **macOS:**
 - `SHIP_MACOS_SIGNING_IDENTITY`
-- `SHIP_APPLE_ID`
-- `SHIP_APPLE_TEAM_ID`
-- `SHIP_APPLE_PASSWORD`
+- Apple ID notarization: `SHIP_APPLE_ID`, `SHIP_APPLE_TEAM_ID`, `SHIP_APPLE_PASSWORD`
+- App Store Connect API Key notarization (recommended for CI): `SHIP_APPLE_API_KEY_PATH`, `SHIP_APPLE_API_KEY_ID`, `SHIP_APPLE_API_ISSUER`
+- GitHub Actions ephemeral keychain & API key secrets (generated automatically by `cargo ship ci github`): `MACOS_CERTIFICATE_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `APPLE_API_KEY_BASE64`
+- Homebrew Cask publishing (when `[distribute.homebrew]` or `--homebrew-tap` is set): `HOMEBREW_TAP_TOKEN`
+
+All `SHIP_MACOS_*` and `SHIP_APPLE_*` environment variables apply even when `[macos]` is omitted from `Ship.toml`. Partial notarization credentials fail fast with a clear error (pass `--no-sign` to skip signing and notarization on local builds).
 
 **Windows:**
 - `SHIP_WINDOWS_CERTIFICATE_PATH`

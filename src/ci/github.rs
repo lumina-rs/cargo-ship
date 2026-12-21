@@ -2,7 +2,8 @@
 
 use std::fmt::Write as _;
 
-use super::WorkflowSpec;
+use super::homebrew::escape_ruby_string;
+use super::{ResolvedHomebrew, WorkflowSpec};
 use crate::config::Platform;
 
 pub(crate) fn render(spec: &WorkflowSpec) -> String {
@@ -48,6 +49,15 @@ jobs:
         let _ = writeln!(out, "            targets: {targets}");
     }
 
+    if spec.has(Platform::Macos) {
+        out.push_str(
+            r#"    env:
+      MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+      APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+"#,
+        );
+    }
+
     out.push_str(
         r#"    steps:
       - uses: actions/checkout@v5
@@ -84,6 +94,41 @@ jobs:
         }
     }
 
+    if spec.has(Platform::Macos) {
+        out.push_str(
+            r#"
+      - name: Import macOS signing certificate
+        if: matrix.platform == 'macos' && env.MACOS_CERTIFICATE_BASE64 != ''
+        shell: bash
+        env:
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/cargo-ship-signing.keychain-db"
+          CERT_PATH="$RUNNER_TEMP/cargo-ship-cert.p12"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          printf '%s' "$MACOS_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          rm -f "$CERT_PATH"
+
+      - name: Write App Store Connect API key
+        if: matrix.platform == 'macos' && env.APPLE_API_KEY_BASE64 != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$APPLE_API_KEY_BASE64" | base64 --decode > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+          echo "SHIP_APPLE_API_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+"#,
+        );
+    }
+
     out.push_str(
         r#"
       - name: Build and package
@@ -103,6 +148,9 @@ jobs:
           SHIP_APPLE_ID: ${{ secrets.APPLE_ID }}
           SHIP_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           SHIP_APPLE_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          SHIP_APPLE_API_KEY_PATH: ${{ env.SHIP_APPLE_API_KEY_PATH || secrets.APPLE_API_KEY_PATH }}
+          SHIP_APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          SHIP_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
 "#,
             );
         }
@@ -208,7 +256,24 @@ jobs:
           name: ship-artifacts-${{ matrix.platform }}
           path: ship-artifacts/
           if-no-files-found: error
+"#,
+    );
 
+    if spec.has(Platform::Macos) {
+        out.push_str(
+            r#"
+      - name: Clean up macOS signing keychain
+        if: always() && matrix.platform == 'macos'
+        shell: bash
+        run: |
+          security delete-keychain "$RUNNER_TEMP/cargo-ship-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/cargo-ship-cert.p12" "$RUNNER_TEMP/AuthKey.p8"
+"#,
+        );
+    }
+
+    out.push_str(
+        r#"
   release:
     name: Publish GitHub Release
     needs: [build]
@@ -235,6 +300,142 @@ jobs:
 "#,
     );
 
+    if let Some(ref hb) = spec.homebrew {
+        write_homebrew_job(&mut out, hb);
+    }
+
+    out
+}
+
+fn write_homebrew_job(out: &mut String, hb: &ResolvedHomebrew) {
+    let cask_name_escaped = escape_bash_heredoc(&escape_ruby_string(&hb.cask_name));
+    let desc_line = hb.desc.as_deref().map(|d| {
+        format!(
+            "            desc \"{}\"\n",
+            escape_bash_heredoc(&escape_ruby_string(d))
+        )
+    });
+    let homepage_expr = match hb.homepage.as_deref() {
+        Some(url) => escape_bash_heredoc(&escape_ruby_string(url)),
+        None => "https://github.com/${GITHUB_REPOSITORY}".to_string(),
+    };
+    let app_bundle_escaped = escape_bash_heredoc(&escape_ruby_string(&hb.app_bundle));
+    let commit_msg = render_commit_message_bash(&hb.commit_message, &hb.token);
+
+    let _ = writeln!(
+        out,
+        r#"
+  homebrew:
+    name: Publish Homebrew Cask
+    needs: [release]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ship-artifacts-macos
+          path: macos-artifacts
+
+      - name: Checkout Homebrew tap
+        uses: actions/checkout@v5
+        with:
+          repository: {tap}
+          token: ${{{{ secrets.HOMEBREW_TAP_TOKEN }}}}
+          path: homebrew-tap
+
+      - name: Render and push Homebrew Cask
+        shell: bash
+        env:
+          GITHUB_REPOSITORY: ${{{{ github.repository }}}}
+          RELEASE_TAG: ${{{{ github.ref_name }}}}
+        run: |
+          set -euo pipefail
+          VERSION="${{RELEASE_TAG#v}}"
+          shopt -s nullglob
+          DMGS=(macos-artifacts/*.dmg)
+          if [ "${{#DMGS[@]}}" -ne 1 ]; then
+            echo "error: expected exactly one .dmg artifact in macos-artifacts/, found ${{#DMGS[@]}}" >&2
+            exit 1
+          fi
+          DMG_FILE="$(basename "${{DMGS[0]}}")"
+          DMG_ASSET="${{DMG_FILE// /.}}"
+          SHA256="$(sha256sum "${{DMGS[0]}}" | awk '{{print $1}}')"
+          DMG_ENCODED="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$DMG_ASSET")"
+          DMG_URL="https://github.com/${{GITHUB_REPOSITORY}}/releases/download/${{RELEASE_TAG}}/${{DMG_ENCODED}}"
+          mkdir -p homebrew-tap/Casks
+          cat <<EOF > "homebrew-tap/Casks/{token}.rb"
+          cask "{token}" do
+            version "${{VERSION}}"
+            sha256 "${{SHA256}}"
+
+            url "${{DMG_URL}}"
+            name "{cask_name_escaped}"
+{desc_block}            homepage "{homepage_expr}"
+
+            app "{app_bundle_escaped}"
+          end
+          EOF
+          cd homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "Casks/{token}.rb"
+          if git diff --cached --quiet; then
+            echo "Homebrew cask is already up to date."
+            exit 0
+          fi
+          git commit -m "{commit_msg}"
+          git push"#,
+        tap = hb.tap,
+        token = hb.token,
+        desc_block = desc_line.as_deref().unwrap_or(""),
+    );
+}
+
+/// Escape bash unquoted-heredoc special characters (`\`, `$`, `` ` ``) so a
+/// pre-escaped Ruby string literal is emitted verbatim into the `.rb` file.
+fn escape_bash_heredoc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '$' => out.push_str("\\$"),
+            '`' => out.push_str("\\`"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Render a Homebrew tap commit message template into a bash double-quoted
+/// argument string, expanding `{token}` statically and `{version}` to `${VERSION}`.
+fn render_commit_message_bash(template: &str, token: &str) -> String {
+    const VERSION_PLACEHOLDER: &str = "{version}";
+    let with_token = template.replace("{token}", token);
+    let mut out = String::with_capacity(with_token.len());
+    let mut rest = with_token.as_str();
+    while let Some(idx) = rest.find(VERSION_PLACEHOLDER) {
+        if let Some(before) = rest.get(..idx) {
+            out.push_str(&escape_bash_double_quoted(before));
+        }
+        out.push_str("${VERSION}");
+        rest = rest.get(idx + VERSION_PLACEHOLDER.len()..).unwrap_or("");
+    }
+    out.push_str(&escape_bash_double_quoted(rest));
+    out
+}
+
+fn escape_bash_double_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '$' => out.push_str("\\$"),
+            '`' => out.push_str("\\`"),
+            '\n' | '\r' => out.push(' '),
+            c => out.push(c),
+        }
+    }
     out
 }
 
@@ -252,12 +453,18 @@ fn write_header(out: &mut String, spec: &WorkflowSpec) {
         if spec.has(Platform::Macos) {
             out.push_str(
                 "#\n\
-                 # macOS (import your Developer ID .p12 certificate into a temporary\n\
-                 # keychain before `cargo ship build` when signing on ephemeral runners):\n\
-                 #   MACOS_SIGNING_IDENTITY  -> SHIP_MACOS_SIGNING_IDENTITY\n\
-                 #   APPLE_ID                -> SHIP_APPLE_ID\n\
-                 #   APPLE_TEAM_ID           -> SHIP_APPLE_TEAM_ID\n\
-                 #   APPLE_APP_PASSWORD      -> SHIP_APPLE_PASSWORD\n",
+                 # macOS (Developer ID certificate import + codesigning + notarization):\n\
+                 #   MACOS_CERTIFICATE_BASE64   base64-encoded Developer ID .p12 (imported into ephemeral keychain)\n\
+                 #   MACOS_CERTIFICATE_PASSWORD password for the .p12 certificate\n\
+                 #   MACOS_SIGNING_IDENTITY     -> SHIP_MACOS_SIGNING_IDENTITY\n\
+                 #   # Notarization via Apple ID:\n\
+                 #   APPLE_ID                   -> SHIP_APPLE_ID\n\
+                 #   APPLE_TEAM_ID              -> SHIP_APPLE_TEAM_ID\n\
+                 #   APPLE_APP_PASSWORD         -> SHIP_APPLE_PASSWORD\n\
+                 #   # Or notarization via App Store Connect API Key (recommended for CI):\n\
+                 #   APPLE_API_KEY_BASE64       base64-encoded AuthKey_<ID>.p8 (or APPLE_API_KEY_PATH)\n\
+                 #   APPLE_API_KEY_ID           -> SHIP_APPLE_API_KEY_ID\n\
+                 #   APPLE_API_ISSUER           -> SHIP_APPLE_API_ISSUER\n",
             );
         }
         if spec.has(Platform::Windows) {
@@ -271,6 +478,16 @@ fn write_header(out: &mut String, spec: &WorkflowSpec) {
                  #   WINDOWS_SIGN_COMMAND           -> SHIP_WINDOWS_SIGN_COMMAND\n",
             );
         }
+    }
+
+    if let Some(ref hb) = spec.homebrew {
+        let _ = writeln!(
+            out,
+            "#\n\
+             # Homebrew Cask publishing ({}):\n\
+             #   HOMEBREW_TAP_TOKEN         PAT with `contents: write` on {}",
+            hb.tap, hb.tap
+        );
     }
 
     if spec.has(Platform::Linux) && spec.linux_includes_pacman {

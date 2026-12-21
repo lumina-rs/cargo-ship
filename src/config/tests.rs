@@ -964,3 +964,159 @@ fn associations_validation_rejects_malformed_entries() {
         );
     }
 }
+
+// -- Standalone Ship.toml Cargo.toml inheritance & [distribute.homebrew] --
+
+#[test]
+fn standalone_ship_toml_inherits_version_and_binary_name_from_cargo_toml() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).expect("mkdir src");
+    std::fs::write(
+        root.join("Cargo.toml"),
+        r#"[package]
+name = "order-history"
+version = "1.8.0"
+edition = "2024"
+
+[workspace]
+"#,
+    )
+    .expect("write Cargo.toml");
+    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+    std::fs::write(
+        root.join("Ship.toml"),
+        r#"[package]
+name = "Order History"
+identifier = "com.example.order-history"
+"#,
+    )
+    .expect("write Ship.toml");
+
+    let cfg = ShipConfig::load_from_dir(root).expect("load Ship.toml with omitted version");
+    assert_eq!(cfg.package.name, "Order History");
+    assert_eq!(cfg.package.version, "1.8.0");
+    assert_eq!(cfg.package.binary_name.as_deref(), Some("order-history"));
+    assert_eq!(cfg.package.binary_name(), "order-history");
+}
+
+#[test]
+fn standalone_ship_toml_inherits_workspace_version_and_default_run_and_errors_without_cargo() {
+    let ws = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        ws.path().join("Cargo.toml"),
+        r#"[workspace]
+members = ["app"]
+
+[workspace.package]
+version = "3.2.1"
+"#,
+    )
+    .expect("write workspace Cargo.toml");
+
+    let app = ws.path().join("app");
+    std::fs::create_dir_all(&app).expect("mkdir app");
+    std::fs::write(
+        app.join("Cargo.toml"),
+        r#"[package]
+name = "app-pkg"
+default-run = "app-cli"
+version.workspace = true
+"#,
+    )
+    .expect("write member Cargo.toml");
+    std::fs::write(app.join("Ship.toml"), "[package]\nname = \"My App\"\n")
+        .expect("write Ship.toml");
+
+    let cfg = ShipConfig::load_from_dir(&app).expect("load workspace member Ship.toml");
+    assert_eq!(cfg.package.version, "3.2.1");
+    assert_eq!(cfg.package.binary_name.as_deref(), Some("app-cli"));
+
+    // Standalone Ship.toml without version and without Cargo.toml must fail clearly.
+    let orphan = tempfile::tempdir().expect("tempdir");
+    let orphan_ship = orphan.path().join("Ship.toml");
+    std::fs::write(&orphan_ship, "[package]\nname = \"Orphan\"\n").expect("write orphan Ship.toml");
+    let err = ShipConfig::load(&orphan_ship).unwrap_err();
+    assert!(
+        err.to_string().contains("package.version"),
+        "expected missing package.version error, got: {err}"
+    );
+}
+
+#[test]
+fn distribute_homebrew_and_api_key_warnings_parse_and_validate() {
+    let toml_str = r#"
+[package]
+name = "Order History"
+version = "0.2.0"
+
+[macos]
+api-key-path = "keys/AuthKey.p8"
+api-key-id = "KEY123"
+
+[distribute.homebrew]
+tap = "acme/homebrew-tap"
+token = "order-history"
+cask-name = "Order History"
+commit-message = "chore(cask): bump {token} to {version}"
+"#;
+
+    let cfg: ShipConfig = toml::from_str(toml_str).expect("parse distribute.homebrew");
+    let hb = cfg
+        .distribute
+        .as_ref()
+        .and_then(|d| d.homebrew.as_ref())
+        .expect("homebrew config");
+    assert_eq!(hb.tap, "acme/homebrew-tap");
+    assert_eq!(hb.token.as_deref(), Some("order-history"));
+    assert_eq!(hb.cask_name.as_deref(), Some("Order History"));
+    assert_eq!(
+        hb.commit_message.as_deref(),
+        Some("chore(cask): bump {token} to {version}")
+    );
+
+    let warnings = validate_config(&cfg);
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.message.contains("SHIP_APPLE_API_KEY_PATH"))
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.message.contains("SHIP_APPLE_API_KEY_ID"))
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.message.contains("Partial App Store Connect API key"))
+    );
+
+    // `[package.metadata.ship.distribute.homebrew]` also works.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cargo_toml = dir.path().join("Cargo.toml");
+    std::fs::write(
+        &cargo_toml,
+        r#"
+[package]
+name = "order-history"
+version = "0.2.0"
+
+[package.metadata.ship]
+name = "Order History"
+
+[package.metadata.ship.distribute.homebrew]
+tap = "acme/homebrew-tap"
+"#,
+    )
+    .expect("write Cargo.toml");
+    let from_cargo = ShipConfig::load_from_cargo_toml(&cargo_toml).expect("load metadata");
+    assert_eq!(
+        from_cargo
+            .distribute
+            .as_ref()
+            .and_then(|d| d.homebrew.as_ref())
+            .map(|h| h.tap.as_str()),
+        Some("acme/homebrew-tap")
+    );
+}

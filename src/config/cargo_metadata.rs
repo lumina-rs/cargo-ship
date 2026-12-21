@@ -5,8 +5,8 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 use super::{
-    AssetConfig, BuildConfig, DeepLinkProtocol, FileAssociation, HooksConfig, IconConfig,
-    LinuxConfig, MacosConfig, PackageConfig, ShipConfig, WebConfig, WindowsConfig,
+    AssetConfig, BuildConfig, DeepLinkProtocol, DistributeConfig, FileAssociation, HooksConfig,
+    IconConfig, LinuxConfig, MacosConfig, PackageConfig, ShipConfig, WebConfig, WindowsConfig,
 };
 use crate::error::ShipError;
 
@@ -71,6 +71,8 @@ struct CargoMetadataShip {
     file_associations: Vec<FileAssociation>,
     #[serde(default)]
     deep_link_protocols: Vec<DeepLinkProtocol>,
+    #[serde(default)]
+    distribute: Option<DistributeConfig>,
 }
 
 /// Returns `true` if `cargo_toml_path` exists and declares a
@@ -249,7 +251,129 @@ pub(crate) fn load_from_cargo_toml(path: &Path) -> Result<ShipConfig, ShipError>
         hooks: meta.hooks,
         file_associations: meta.file_associations,
         deep_link_protocols: meta.deep_link_protocols,
+        distribute: meta.distribute,
     })
+}
+
+/// Inherit omitted `package.version` and `package.binary-name` in a standalone
+/// `Ship.toml` from `project_dir/Cargo.toml` (via `cargo metadata` when
+/// available, with a direct TOML + workspace manifest fallback).
+pub(crate) fn inherit_from_cargo_manifest(
+    config: &mut ShipConfig,
+    project_dir: Option<&Path>,
+    source_path: &Path,
+) -> Result<(), ShipError> {
+    let needs_version = config.package.version.trim().is_empty();
+    let needs_binary = config.package.binary_name.is_none() && config.build.example().is_none();
+
+    if (needs_version || needs_binary)
+        && let Some(dir) = project_dir
+    {
+        let (cargo_version, cargo_binary) =
+            resolve_cargo_version_and_binary(dir, config.build.package())?;
+
+        if needs_version
+            && let Some(version) = cargo_version
+            && !version.trim().is_empty()
+        {
+            config.package.version = version;
+        }
+
+        if needs_binary
+            && let Some(inferred) = cargo_binary
+            && inferred != config.package.name
+        {
+            config.package.binary_name = Some(inferred);
+        }
+    }
+
+    if config.package.version.trim().is_empty() {
+        return Err(ShipError::Config {
+            message: format!(
+                "{} is missing `package.version` (and could not inherit it from Cargo.toml)",
+                source_path.display()
+            ),
+        });
+    }
+
+    Ok(())
+}
+
+/// Resolve `(version, inferred_binary_name)` for `project_dir`, preferring
+/// `cargo metadata --no-deps --format-version 1` and falling back to direct
+/// `Cargo.toml` / `[workspace.package]` TOML parsing.
+fn resolve_cargo_version_and_binary(
+    project_dir: &Path,
+    build_package: Option<&str>,
+) -> Result<(Option<String>, Option<String>), ShipError> {
+    if let Some(meta) = crate::compile::query_cargo_metadata(project_dir) {
+        let local_manifest = project_dir.join("Cargo.toml");
+        let canonical_local = std::fs::canonicalize(&local_manifest).ok();
+
+        let selected = if let Some(pkg_name) = build_package {
+            meta.packages.iter().find(|p| p.name == pkg_name)
+        } else {
+            meta.packages
+                .iter()
+                .find(|p| {
+                    canonical_local.as_ref().is_some_and(|local| {
+                        std::fs::canonicalize(&p.manifest_path)
+                            .ok()
+                            .as_ref()
+                            .is_some_and(|m| m == local)
+                    })
+                })
+                .or_else(|| {
+                    (meta.packages.len() == 1)
+                        .then(|| meta.packages.first())
+                        .flatten()
+                })
+        };
+
+        if let Some(pkg) = selected {
+            let bin_targets: Vec<&str> = pkg
+                .targets
+                .iter()
+                .filter(|t| t.kind.iter().any(|k| k == "bin"))
+                .map(|t| t.name.as_str())
+                .collect();
+            let inferred_bin = pkg
+                .default_run
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or_else(|| {
+                    if bin_targets.len() == 1 {
+                        bin_targets.first().map(|s| (*s).to_string())
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| Some(pkg.name.clone()));
+            return Ok((Some(pkg.version.clone()), inferred_bin));
+        }
+    }
+
+    // Fallback: parse sibling Cargo.toml + enclosing workspace manifest directly.
+    let cargo_toml_path = project_dir.join("Cargo.toml");
+    let Ok(contents) = std::fs::read_to_string(&cargo_toml_path) else {
+        return Ok((None, None));
+    };
+    let Ok(doc) = toml::from_str::<toml::Table>(&contents) else {
+        return Ok((None, None));
+    };
+
+    let cargo_pkg = doc.get("package").and_then(toml::Value::as_table);
+    let workspace_pkg = load_workspace_package(&doc, &cargo_toml_path);
+    let cargo_pkg_name = cargo_pkg
+        .and_then(|p| p.get("name"))
+        .and_then(toml::Value::as_str)
+        .map(String::from);
+
+    let version = resolve_pkg_string(cargo_pkg, workspace_pkg.as_ref(), "version")?;
+    let binary = infer_cargo_binary_name(&doc, cargo_pkg, cargo_pkg_name.as_deref());
+    Ok((version, binary))
 }
 
 fn extract_ship_metadata(doc: &toml::Table) -> Option<(&'static str, &toml::Value)> {

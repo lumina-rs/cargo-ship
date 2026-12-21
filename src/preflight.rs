@@ -536,7 +536,8 @@ formats = ["app", "dmg"]
 
     #[test]
     fn windows_portable_exe_and_nsis_need_only_cargo_and_target() {
-        let probe = fake_probe(Platform::Windows, &["x86_64-pc-windows-msvc"], &["cargo"]);
+        let triple = compile::target_triple(Platform::Windows);
+        let probe = fake_probe(Platform::Windows, &[triple], &["cargo"]);
         for toml_str in [
             "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nformats = [\"exe\"]\n",
             "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nformats = [\"nsis\", \"wix\"]\n",
@@ -563,16 +564,13 @@ certificate-thumbprint = "ABCDEF"
         )
         .unwrap();
 
-        let no_signtool = fake_probe(Platform::Windows, &["x86_64-pc-windows-msvc"], &["cargo"]);
+        let triple = compile::target_triple(Platform::Windows);
+        let no_signtool = fake_probe(Platform::Windows, &[triple], &["cargo"]);
         let r1 = evaluate(Platform::Windows, Some(&cfg), &no_signtool);
         assert!(!r1.buildable);
         assert!(r1.missing_required().any(|r| r.name == "signtool"));
 
-        let with_signtool = fake_probe(
-            Platform::Windows,
-            &["x86_64-pc-windows-msvc"],
-            &["cargo", "signtool"],
-        );
+        let with_signtool = fake_probe(Platform::Windows, &[triple], &["cargo", "signtool"]);
         let r2 = evaluate(Platform::Windows, Some(&cfg), &with_signtool);
         assert!(r2.buildable, "{r2}");
 

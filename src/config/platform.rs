@@ -24,20 +24,54 @@ pub struct MacosConfig {
     pub signing_identity: Option<String>,
 
     /// Path to entitlements plist.
+    ///
+    /// Resolved relative to the project root. When signing is enabled and this
+    /// field is omitted, `cargo-ship` generates a default hardened-runtime
+    /// entitlements plist automatically.
     #[serde(default)]
     pub entitlements: Option<PathBuf>,
+
+    /// Path to a custom `Info.plist` fragment merged into the bundle's `Info.plist`.
+    ///
+    /// Resolved relative to the project root. Any top-level `<dict>` keys in
+    /// this file (such as `NSCameraUsageDescription` or `LSUIElement`) are
+    /// merged into the generated `Info.plist` by `cargo-packager`.
+    #[serde(default)]
+    pub info_plist: Option<PathBuf>,
+
+    /// Mark the application as a background/agent app (`LSUIElement = true`).
+    ///
+    /// Background apps do not appear in the Dock or Force Quit window.
+    #[serde(default)]
+    pub background_app: bool,
 
     /// App category (e.g. "public.app-category.developer-tools").
     #[serde(default)]
     pub category: Option<String>,
 
-    /// Apple ID for notarization.
+    /// Apple ID for notarization (prefer `SHIP_APPLE_ID`).
     #[serde(default)]
     pub apple_id: Option<String>,
 
-    /// Team ID for notarization.
+    /// Team ID for notarization (prefer `SHIP_APPLE_TEAM_ID`).
     #[serde(default)]
     pub team_id: Option<String>,
+
+    /// Path to an App Store Connect API `.p8` private key for notarization
+    /// (prefer `SHIP_APPLE_API_KEY_PATH`).
+    ///
+    /// Resolved relative to the project root. Must be paired with `api-key-id`
+    /// and `api-issuer` (or their `SHIP_APPLE_API_*` environment variables).
+    #[serde(default)]
+    pub api_key_path: Option<PathBuf>,
+
+    /// App Store Connect API Key ID for notarization (prefer `SHIP_APPLE_API_KEY_ID`).
+    #[serde(default)]
+    pub api_key_id: Option<String>,
+
+    /// App Store Connect API Issuer UUID for notarization (prefer `SHIP_APPLE_API_ISSUER`).
+    #[serde(default)]
+    pub api_issuer: Option<String>,
 
     /// Apple Disk Image (`.dmg`) window and layout options (`[macos.dmg]`).
     #[serde(default)]

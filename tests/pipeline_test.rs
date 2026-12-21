@@ -558,4 +558,177 @@ use-trunk = true
     assert!(gl_yaml.contains("build:linux:"));
     assert!(gl_yaml.contains("build:web:"));
     assert!(!root.join(".gitlab-ci.yml").exists());
+
+    // 6. `cargo ship dry-run` accepts build override flags and reflects them in output.
+    let dry_override = Command::new(bin)
+        .args([
+            "ship",
+            "dry-run",
+            "--platform",
+            "macos",
+            "--format",
+            "app",
+            "--no-universal",
+            "--no-sign",
+            "--profile",
+            "dist",
+            "--target",
+            "aarch64-apple-darwin",
+            "--output-dir",
+            "dist-out",
+            "--checksums",
+            "-d",
+        ])
+        .arg(root)
+        .output()
+        .expect("run cargo-ship dry-run with overrides");
+    assert!(
+        dry_override.status.success(),
+        "dry-run with overrides failed: {}",
+        String::from_utf8_lossy(&dry_override.stderr)
+    );
+    let dry_stdout = String::from_utf8_lossy(&dry_override.stdout);
+    assert!(dry_stdout.contains("--profile dist"), "{dry_stdout}");
+    assert!(
+        dry_stdout.contains("--target aarch64-apple-darwin"),
+        "{dry_stdout}"
+    );
+    assert!(dry_stdout.contains("--no-sign"), "{dry_stdout}");
+    assert!(dry_stdout.contains("dist-out"), "{dry_stdout}");
+    assert!(dry_stdout.contains("SHA256SUMS.txt"), "{dry_stdout}");
+
+    // 7. `cargo ship ci github --homebrew-tap ... --stdout` emits the homebrew job.
+    let ci_hb = Command::new(bin)
+        .args([
+            "ship",
+            "ci",
+            "github",
+            "--homebrew-tap",
+            "acme/homebrew-tap",
+            "--stdout",
+            "-d",
+        ])
+        .arg(root)
+        .output()
+        .expect("run ci github --homebrew-tap");
+    assert!(
+        ci_hb.status.success(),
+        "ci github --homebrew-tap failed: {}",
+        String::from_utf8_lossy(&ci_hb.stderr)
+    );
+    let hb_yaml = String::from_utf8_lossy(&ci_hb.stdout);
+    assert!(hb_yaml.contains("Publish Homebrew Cask"));
+    assert!(hb_yaml.contains("repository: acme/homebrew-tap"));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn macos_app_merges_info_plist_inherits_version_and_writes_checksums_to_custom_output_dir() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).expect("create src");
+    std::fs::create_dir_all(root.join("assets")).expect("create assets");
+    std::fs::write(
+        root.join("Cargo.toml"),
+        r#"[package]
+name = "plist-demo"
+version = "0.7.0"
+edition = "2024"
+
+[workspace]
+"#,
+    )
+    .expect("write Cargo.toml");
+    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+    std::fs::write(
+        root.join("assets/Info.extra.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSCameraUsageDescription</key>
+    <string>Used for preview capture</string>
+</dict>
+</plist>
+"#,
+    )
+    .expect("write extra Info.plist");
+
+    // Standalone Ship.toml omitting version & binary-name.
+    std::fs::write(
+        root.join("Ship.toml"),
+        r#"[package]
+name = "Plist Demo"
+identifier = "com.example.plist-demo"
+universal-binary = true
+formats = ["app", "dmg"]
+
+[macos]
+info-plist = "assets/Info.extra.plist"
+background-app = true
+"#,
+    )
+    .expect("write Ship.toml");
+
+    let config = ShipConfig::load_from_dir(root).expect("load Ship.toml");
+    assert_eq!(config.package.version, "0.7.0");
+    assert_eq!(config.package.binary_name(), "plist-demo");
+
+    let custom_out = root.join("custom-dist");
+    let outputs = ShipPipeline::new(config)
+        .project_dir(root)
+        .formats(["app"])
+        .no_universal(true)
+        .no_sign(true)
+        .output_dir(&custom_out)
+        .checksums(true)
+        .run(Platform::Macos)
+        .expect("macOS .app with Info.plist extras, custom output-dir, and checksums");
+
+    assert_eq!(
+        outputs.len(),
+        2,
+        "expected .app + SHA256SUMS.txt: {outputs:?}"
+    );
+    let app_path = custom_out.join("Plist Demo.app");
+    assert!(app_path.is_dir(), "expected .app at {}", app_path.display());
+
+    let plist_text = std::fs::read_to_string(app_path.join("Contents/Info.plist"))
+        .expect("read merged Info.plist");
+    assert!(
+        plist_text.contains("<key>NSCameraUsageDescription</key>"),
+        "missing custom Info.plist key:\n{plist_text}"
+    );
+    assert!(
+        plist_text.contains("<string>Used for preview capture</string>"),
+        "missing custom Info.plist value:\n{plist_text}"
+    );
+    assert!(
+        plist_text.contains("<key>LSUIElement</key>"),
+        "missing LSUIElement from background-app:\n{plist_text}"
+    );
+
+    let sums_path = custom_out.join("SHA256SUMS.txt");
+    let sums_text = std::fs::read_to_string(&sums_path).expect("read SHA256SUMS.txt");
+    assert!(
+        sums_text.contains("Plist Demo.app/Contents/Info.plist"),
+        "expected Info.plist in SHA256SUMS.txt:\n{sums_text}"
+    );
+    assert!(
+        sums_text.contains("Plist Demo.app/Contents/MacOS/plist-demo"),
+        "expected binary in SHA256SUMS.txt:\n{sums_text}"
+    );
+
+    // Verify `shasum -a 256 -c SHA256SUMS.txt` validates every line cleanly.
+    let verify = std::process::Command::new("shasum")
+        .args(["-a", "256", "-c", "SHA256SUMS.txt"])
+        .current_dir(&custom_out)
+        .output()
+        .expect("run shasum -c");
+    assert!(
+        verify.status.success(),
+        "shasum -c failed:\nstdout: {}\nstderr: {}\nSHA256SUMS.txt:\n{sums_text}",
+        String::from_utf8_lossy(&verify.stdout),
+        String::from_utf8_lossy(&verify.stderr),
+    );
 }
