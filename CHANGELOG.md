@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
 ### Added
 - App Store Connect API Key notarization for macOS via `[macos]` (`api-key-path`, `api-key-id`, `api-issuer`) and `SHIP_APPLE_API_KEY_PATH` / `SHIP_APPLE_API_KEY_ID` / `SHIP_APPLE_API_ISSUER` environment variables (taking precedence over config), alongside existing Apple ID notarization, with fail-fast validation errors on partial credentials and config warnings when API key fields are committed in `Ship.toml`.
 - Custom macOS `Info.plist` fragment merging (`[macos].info-plist`), background/menu-bar app toggle (`[macos].background-app` → `LSUIElement`), and automatic default hardened-runtime entitlements plist generation whenever macOS signing is enabled without a user-supplied `[macos].entitlements`.

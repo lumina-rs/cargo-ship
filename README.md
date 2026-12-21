@@ -308,7 +308,7 @@ GUI tools and build orchestrators can embed `cargo_ship` directly without writin
 
 ```toml
 [dependencies]
-cargo-ship = { package = "cargo-ship-cli", version = "0.1", default-features = false }
+cargo-ship = { package = "cargo-ship-cli", version = "0.2", default-features = false }
 ```
 
 ```rust,no_run
