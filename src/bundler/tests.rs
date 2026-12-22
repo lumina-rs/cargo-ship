@@ -1111,3 +1111,63 @@ timestamp-url = "http://timestamp.digicert.com"
     assert!(win.timestamp_url.is_none());
     assert!(win.sign_command.is_none());
 }
+
+#[test]
+fn prepare_macos_bundle_stage_config_strips_signing_and_limits_to_app() {
+    let ship_config: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Studio"
+binary-name = "studio"
+version = "1.0.0"
+identifier = "com.example.studio"
+
+[macos]
+formats = ["dmg"]
+minimum-system-version = "13.0"
+info-plist = "assets/Info.extra.plist"
+background-app = true
+signing-identity = "Developer ID Application: Acme"
+entitlements = "assets/entitlements.plist"
+api-key-path = "keys/AuthKey.p8"
+api-key-id = "ABC123"
+api-issuer = "00000000-0000-0000-0000-000000000001"
+"#,
+    )
+    .unwrap();
+
+    let mut cfg = build_packager_config(
+        &ship_config,
+        Platform::Macos,
+        Path::new("/tmp/target/release/studio"),
+        &[],
+        "aarch64-apple-darwin",
+        Path::new("/proj"),
+    )
+    .unwrap();
+
+    assert_eq!(cfg.formats, Some(vec![cargo_packager::PackageFormat::Dmg]));
+    assert!(cfg.macos.as_ref().unwrap().signing_identity.is_some());
+    assert!(
+        cfg.macos
+            .as_ref()
+            .unwrap()
+            .notarization_credentials
+            .is_some()
+    );
+
+    prepare_macos_bundle_stage_config(&mut cfg);
+
+    assert_eq!(cfg.formats, Some(vec![cargo_packager::PackageFormat::App]));
+    let macos = cfg.macos.expect("macos config preserved");
+    assert!(macos.signing_identity.is_none());
+    assert!(macos.notarization_credentials.is_none());
+    assert!(macos.entitlements.is_none());
+    // Non-signing metadata must survive intact for `.app` generation.
+    assert_eq!(macos.minimum_system_version.as_deref(), Some("13.0"));
+    assert_eq!(
+        macos.info_plist_path,
+        Some(PathBuf::from("/proj/assets/Info.extra.plist"))
+    );
+    assert!(macos.background_app);
+}

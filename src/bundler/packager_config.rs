@@ -11,7 +11,6 @@ use crate::config::{
 };
 use crate::error::ShipError;
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// Build the `cargo-packager` `Config` from our `ShipConfig` + compilation outputs
@@ -292,17 +291,15 @@ where
         return Ok(macos);
     }
 
-    macos.entitlements = cfg.entitlements.as_ref().map(|p| {
-        resolve_project_path(project_dir, p)
-            .to_string_lossy()
-            .into_owned()
-    });
-
-    // Signing identity: env var takes precedence and works even when `[macos]` is omitted.
-    macos.signing_identity =
-        env_fn("SHIP_MACOS_SIGNING_IDENTITY").or_else(|| cfg.signing_identity.clone());
-
-    macos.notarization_credentials = resolve_macos_notarization_with(&cfg, project_dir, &env_fn)?;
+    let resolved = crate::macos::resolve_signing_with(config, project_dir, no_sign, env_fn)?;
+    macos.entitlements = resolved
+        .entitlements
+        .map(|p| p.to_string_lossy().into_owned());
+    macos.signing_identity = resolved.signing_identity;
+    macos.notarization_credentials = resolved
+        .notarization
+        .as_ref()
+        .map(crate::macos::MacosNotarization::to_packager_credentials);
 
     Ok(macos)
 }
@@ -313,103 +310,7 @@ pub(super) fn validate_macos_notarization(
     project_dir: &Path,
     no_sign: bool,
 ) -> Result<(), ShipError> {
-    if no_sign {
-        return Ok(());
-    }
-    let cfg = config.macos.clone().unwrap_or_default();
-    let _ = resolve_macos_notarization_with(&cfg, project_dir, env_non_empty)?;
-    Ok(())
-}
-
-/// Resolve macOS notarization credentials (App Store Connect API Key or Apple ID).
-///
-/// Environment variables (`SHIP_APPLE_API_KEY_PATH`, `SHIP_APPLE_API_KEY_ID`,
-/// `SHIP_APPLE_API_ISSUER`, `SHIP_APPLE_ID`, `SHIP_APPLE_TEAM_ID`,
-/// `SHIP_APPLE_PASSWORD`) take precedence over `[macos]` fields and apply even
-/// when `[macos]` is omitted from `Ship.toml`.
-///
-/// Returns an explicit [`ShipError::Config`] if only a partial set of
-/// credentials is supplied so CI never silently ships an un-notarized bundle.
-fn resolve_macos_notarization_with<F>(
-    cfg: &crate::config::MacosConfig,
-    project_dir: &Path,
-    env_fn: F,
-) -> Result<Option<cargo_packager::config::MacOsNotarizationCredentials>, ShipError>
-where
-    F: Fn(&str) -> Option<String>,
-{
-    let api_key_path = env_fn("SHIP_APPLE_API_KEY_PATH")
-        .map(PathBuf::from)
-        .or_else(|| cfg.api_key_path.clone())
-        .map(|p| resolve_project_path(project_dir, &p));
-    let api_key_id = env_fn("SHIP_APPLE_API_KEY_ID").or_else(|| cfg.api_key_id.clone());
-    let api_issuer = env_fn("SHIP_APPLE_API_ISSUER").or_else(|| cfg.api_issuer.clone());
-
-    match (api_key_path, api_key_id, api_issuer) {
-        (Some(key_path), Some(key_id), Some(issuer)) => {
-            return Ok(Some(
-                cargo_packager::config::MacOsNotarizationCredentials::ApiKey {
-                    issuer: OsString::from(issuer),
-                    key_id: OsString::from(key_id),
-                    key_path,
-                },
-            ));
-        }
-        (None, None, None) => {}
-        (key_path, key_id, issuer) => {
-            let mut missing = Vec::new();
-            if key_path.is_none() {
-                missing.push("SHIP_APPLE_API_KEY_PATH / [macos].api-key-path");
-            }
-            if key_id.is_none() {
-                missing.push("SHIP_APPLE_API_KEY_ID / [macos].api-key-id");
-            }
-            if issuer.is_none() {
-                missing.push("SHIP_APPLE_API_ISSUER / [macos].api-issuer");
-            }
-            return Err(ShipError::Config {
-                message: format!(
-                    "partial App Store Connect API key notarization credentials — missing: {} \
-                     (set all three, unset them, or pass `--no-sign` for unsigned local builds)",
-                    missing.join(", ")
-                ),
-            });
-        }
-    }
-
-    let apple_id = env_fn("SHIP_APPLE_ID").or_else(|| cfg.apple_id.clone());
-    let team_id = env_fn("SHIP_APPLE_TEAM_ID").or_else(|| cfg.team_id.clone());
-    let password = env_fn("SHIP_APPLE_PASSWORD");
-
-    match (apple_id, password, team_id) {
-        (Some(id), Some(pw), Some(team)) => Ok(Some(
-            cargo_packager::config::MacOsNotarizationCredentials::AppleId {
-                apple_id: OsString::from(id),
-                password: OsString::from(pw),
-                team_id: OsString::from(team),
-            },
-        )),
-        (None, None, None) => Ok(None),
-        (id, pw, team) => {
-            let mut missing = Vec::new();
-            if id.is_none() {
-                missing.push("SHIP_APPLE_ID / [macos].apple-id");
-            }
-            if pw.is_none() {
-                missing.push("SHIP_APPLE_PASSWORD");
-            }
-            if team.is_none() {
-                missing.push("SHIP_APPLE_TEAM_ID / [macos].team-id");
-            }
-            Err(ShipError::Config {
-                message: format!(
-                    "partial Apple ID notarization credentials — missing: {} \
-                     (set all three, unset them, or pass `--no-sign` for unsigned local builds)",
-                    missing.join(", ")
-                ),
-            })
-        }
-    }
+    crate::macos::validate_notarization(config, project_dir, no_sign)
 }
 
 fn build_dmg_config(

@@ -44,6 +44,7 @@ use crate::config::{HookEnv, HookStage, Platform, ShipConfig, resolve_project_pa
 use crate::error::ShipError;
 use crate::hooks;
 use crate::icons;
+use crate::macos::{self, ResolvedMacosSigning};
 use crate::process::{ProgressCallback, emit_output};
 use crate::web::{self, WebBuildMode};
 use crate::windows;
@@ -304,12 +305,19 @@ impl ShipPipeline {
         config.validate_build()?;
         bundler::validate_for_with_options(&config, platform, &project_dir, &bundle_options)?;
 
+        let macos_signing = if platform == Platform::Macos {
+            Some(macos::resolve_signing(&config, &project_dir, self.no_sign)?)
+        } else {
+            None
+        };
+
         let compiled =
             self.stage_compile(&config, platform, &project_dir, out_dir_override.as_deref())?;
+        let target_triple = compiled.target_triple().to_string();
 
         let mut hook_env = HookEnv::new(&config, platform, config.build.profile_name())
             .with_binary_path(compiled.hook_binary_path())
-            .with_target_triple(compiled.target_triple());
+            .with_target_triple(&target_triple);
         self.run_hooks(HookStage::PostCompile, platform, &hook_env, &project_dir)?;
 
         let icon_output = self.stage_icons(&config, platform, &project_dir)?;
@@ -328,13 +336,31 @@ impl ShipPipeline {
         }
         self.run_hooks(HookStage::PostBundle, platform, &hook_env, &project_dir)?;
 
-        self.stage_sign(&config, platform, &project_dir, &bundled)?;
+        let ship_dir = self.effective_ship_dir(&project_dir);
+        self.stage_sign(
+            &config,
+            platform,
+            &project_dir,
+            &ship_dir,
+            &bundled,
+            macos_signing.as_ref(),
+        )?;
         self.run_hooks(HookStage::PostSign, platform, &hook_env, &project_dir)?;
 
-        let ship_dir = self.effective_ship_dir(&project_dir);
-        let outputs = self.stage_package(platform, bundled, &ship_dir)?;
+        let outputs = self.stage_package(
+            &config,
+            platform,
+            &project_dir,
+            &target_triple,
+            &icon_output.icon_paths,
+            bundled,
+            &ship_dir,
+            macos_signing.as_ref(),
+        )?;
         for output in &outputs {
-            hook_env = hook_env.with_package_path(&output.path);
+            if output.format != "sha256sums" {
+                hook_env = hook_env.with_package_path(&output.path);
+            }
         }
         self.run_hooks(HookStage::PostPackage, platform, &hook_env, &project_dir)?;
 
@@ -412,10 +438,10 @@ impl ShipPipeline {
         icon_paths: &[PathBuf],
         bundle_options: &BundleOptions,
     ) -> Result<Vec<BundledArtifact>, ShipError> {
-        let bundle_msg = if platform == Platform::Web {
-            "Assembling PWA bundle".to_string()
-        } else {
-            format!("Bundling for {}", platform.as_str())
+        let bundle_msg = match platform {
+            Platform::Web => "Assembling PWA bundle".to_string(),
+            Platform::Macos => "Bundling macOS .app application bundle".to_string(),
+            _ => format!("Bundling for {}", platform.as_str()),
         };
         self.run_stage(Stage::Bundle, bundle_msg, || match compiled {
             CompiledTarget::Web(dist_dir) => {
@@ -456,15 +482,45 @@ impl ShipPipeline {
         config: &ShipConfig,
         platform: Platform,
         project_dir: &Path,
+        ship_dir: &Path,
         bundled: &[BundledArtifact],
+        macos_signing: Option<&ResolvedMacosSigning>,
     ) -> Result<(), ShipError> {
-        // macOS and Windows thumbprint/sign-command installer signing are handled
-        // inside cargo-packager. Portable Windows `.exe` outputs — and `.pfx`
-        // certificate-path signing on Windows — are signed here via signtool /
-        // custom sign-command. Web does not use code signing.
+        // On macOS, `.app` signing and notarization execute here — after
+        // `post-bundle` hooks and before `post-sign` hooks / `.dmg` creation.
+        // On Windows, thumbprint/sign-command installer signing is handled inside
+        // cargo-packager while portable `.exe` and `.pfx` certificate-path
+        // artifacts are signed here via signtool / custom sign-command.
+        // Web does not use code signing.
         if self.no_sign {
             return self.run_stage(Stage::Sign, "Code signing skipped (--no-sign)", || Ok(()));
         }
+
+        if platform == Platform::Macos {
+            let signing = macos_signing.cloned().unwrap_or_default();
+            let sign_message = if signing.will_notarize() {
+                "Signing and notarizing macOS .app bundle"
+            } else if signing.is_configured() {
+                "Signing macOS .app bundle"
+            } else {
+                "Code signing skipped (no signing identity configured)"
+            };
+            return self.run_stage(Stage::Sign, sign_message, || {
+                for item in bundled {
+                    if item.format.eq_ignore_ascii_case("app") {
+                        macos::sign_and_notarize_app(
+                            &item.path,
+                            ship_dir,
+                            &signing,
+                            &self.progress,
+                            self.cancel_token.as_ref(),
+                        )?;
+                    }
+                }
+                Ok(())
+            });
+        }
+
         let win_signing = (platform == Platform::Windows)
             .then(|| windows::resolve_signing(config.windows.as_ref(), project_dir));
         let sign_message = if platform == Platform::Web {
@@ -499,21 +555,87 @@ impl ShipPipeline {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn stage_package(
         &self,
+        config: &ShipConfig,
         platform: Platform,
-        bundled: Vec<BundledArtifact>,
+        project_dir: &Path,
+        target_triple: &str,
+        icon_paths: &[PathBuf],
+        mut bundled: Vec<BundledArtifact>,
         ship_dir: &Path,
+        macos_signing: Option<&ResolvedMacosSigning>,
     ) -> Result<Vec<PackageOutput>, ShipError> {
-        // Packaging (DMG, etc.) was also done in the bundle stage by cargo-packager
-        // when formats like "dmg" are requested. This stage computes sizes,
-        // optionally emits SHA256SUMS.txt, and returns final package outputs.
-        let package_msg = if platform == Platform::Web {
-            "Finalizing Web/PWA bundle"
+        // On macOS, `.dmg` creation (and `.dmg` signing/notarization) executes
+        // here from the signed `.app` bundle after `post-sign` hooks. On other
+        // platforms cargo-packager produces final packages in `stage_bundle`,
+        // and this stage computes sizes and optionally emits `SHA256SUMS.txt`.
+        let macos_formats = if platform == Platform::Macos {
+            let requested = config.formats_for(Platform::Macos)?;
+            Some(macos::split_macos_formats(&requested))
         } else {
-            "Finalizing packages"
+            None
+        };
+
+        let package_msg = match (platform, macos_formats) {
+            (Platform::Web, _) => "Finalizing Web/PWA bundle",
+            (Platform::Macos, Some((_, true))) => "Packaging macOS .dmg disk image",
+            (Platform::Macos, Some((_, false))) => "Finalizing macOS .app bundle",
+            _ => "Finalizing packages",
         };
         self.run_stage(Stage::Package, package_msg, || {
+            if let Some((wants_app, wants_dmg)) = macos_formats
+                && wants_dmg
+            {
+                let app_path = bundled
+                    .iter()
+                    .find(|item| item.format.eq_ignore_ascii_case("app"))
+                    .map(|item| item.path.clone())
+                    .ok_or_else(|| ShipError::Bundle {
+                        message: "macOS .app bundle missing before .dmg packaging stage".into(),
+                    })?;
+
+                let dmg_path = macos::create_dmg(
+                    config,
+                    &app_path,
+                    target_triple,
+                    icon_paths,
+                    project_dir,
+                    ship_dir,
+                    &self.progress,
+                    self.cancel_token.as_ref(),
+                )?;
+
+                if !self.no_sign
+                    && let Some(signing) = macos_signing
+                    && signing.is_configured()
+                {
+                    macos::sign_and_notarize_dmg(
+                        &dmg_path,
+                        signing,
+                        &self.progress,
+                        self.cancel_token.as_ref(),
+                    )?;
+                }
+
+                if !wants_app {
+                    if app_path.is_dir() {
+                        fs::remove_dir_all(&app_path).map_err(|source| ShipError::Io {
+                            path: Some(app_path.clone()),
+                            source,
+                        })?;
+                    }
+                    bundled.retain(|item| !item.format.eq_ignore_ascii_case("app"));
+                }
+
+                bundled.push(BundledArtifact {
+                    path: dmg_path,
+                    format: "Dmg".into(),
+                    size_bytes: None,
+                });
+            }
+
             let mut outputs: Vec<PackageOutput> = bundled
                 .into_iter()
                 .map(|item| {
@@ -607,6 +729,79 @@ impl ShipPipeline {
         } else {
             format!("Compile with cargo build ({})", details.join(" "))
         };
+
+        if platform == Platform::Macos {
+            let (wants_app, wants_dmg) = config
+                .formats_for(Platform::Macos)
+                .map(|fmts| macos::split_macos_formats(&fmts))
+                .unwrap_or((true, true));
+
+            let project_dir = self
+                .project_dir
+                .clone()
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            let macos_signing = macos::resolve_signing(config, &project_dir, self.no_sign).ok();
+
+            let bundle_desc = if wants_app {
+                "Bundle macOS .app application bundle".into()
+            } else {
+                "Bundle macOS .app application bundle (intermediate for .dmg)".into()
+            };
+
+            let sign_desc = if self.no_sign {
+                "Code signing skipped (--no-sign)".into()
+            } else if macos_signing
+                .as_ref()
+                .is_some_and(ResolvedMacosSigning::will_notarize)
+            {
+                "Sign and notarize macOS .app bundle (codesign + notarytool)".into()
+            } else if macos_signing
+                .as_ref()
+                .is_some_and(ResolvedMacosSigning::is_configured)
+            {
+                "Sign macOS .app bundle (codesign)".into()
+            } else {
+                "Code signing skipped (no signing identity configured)".into()
+            };
+
+            let mut package_desc = if wants_dmg {
+                let mut desc = "Create macOS .dmg disk image".to_string();
+                if !self.no_sign {
+                    if macos_signing
+                        .as_ref()
+                        .is_some_and(ResolvedMacosSigning::will_notarize)
+                    {
+                        desc.push_str(" (signed + notarized)");
+                    } else if macos_signing
+                        .as_ref()
+                        .is_some_and(ResolvedMacosSigning::is_configured)
+                    {
+                        desc.push_str(" (signed)");
+                    }
+                }
+                if !wants_app {
+                    desc.push_str(" (removes intermediate .app)");
+                }
+                desc
+            } else {
+                "Finalize macOS .app bundle".to_string()
+            };
+            if let Some(ref out_dir) = self.output_dir {
+                package_desc.push_str(&format!(" in {}", out_dir.display()));
+            }
+            if self.checksums {
+                package_desc.push_str(" + SHA256SUMS.txt");
+            }
+
+            return [
+                compile_desc,
+                "Generate platform icons from source PNG".into(),
+                bundle_desc,
+                sign_desc,
+                package_desc,
+            ];
+        }
 
         let bundle_desc = match config.formats_for(platform) {
             Ok(fmts) if !fmts.is_empty() => {

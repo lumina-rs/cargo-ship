@@ -300,6 +300,15 @@ fn check_macos_tools(
             "Creates macOS .dmg disk images",
             "Included with macOS",
         ));
+        if config.is_some_and(crate::macos::has_custom_dmg_layout) {
+            reqs.push(tool_req(
+                probe,
+                "create-dmg",
+                false,
+                "Applies [macos.dmg] Finder window layout options (falls back to hdiutil)",
+                "brew install create-dmg",
+            ));
+        }
     }
     let wants_signing = config
         .and_then(|c| c.macos.as_ref())
@@ -311,6 +320,20 @@ fn check_macos_tools(
             "codesign",
             true,
             "Signs the macOS application bundle",
+            "xcode-select --install",
+        ));
+    }
+    let wants_notarization = config
+        .and_then(|c| c.macos.as_ref())
+        .is_some_and(|m| m.apple_id.is_some() || m.api_key_id.is_some())
+        || env_non_empty("SHIP_APPLE_ID").is_some()
+        || env_non_empty("SHIP_APPLE_API_KEY_ID").is_some();
+    if wants_signing && wants_notarization {
+        reqs.push(tool_req(
+            probe,
+            "xcrun",
+            true,
+            "Submits and staples macOS notarization tickets (notarytool + stapler)",
             "xcode-select --install",
         ));
     }

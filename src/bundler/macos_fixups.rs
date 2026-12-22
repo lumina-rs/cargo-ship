@@ -4,7 +4,9 @@
 //! signing is enabled and the project did not supply a custom `[macos].entitlements`
 //! file.
 
+#[cfg(test)]
 use crate::error::ShipError;
+#[cfg(test)]
 use std::path::Path;
 
 /// Default hardened-runtime entitlements plist for Developer ID distribution.
@@ -14,7 +16,7 @@ use std::path::Path;
 /// the signed bundle out of the box. Projects that require additional
 /// capabilities (e.g. audio input, camera, JIT) should set `[macos].entitlements`
 /// to their own plist file.
-pub(super) const DEFAULT_HARDENED_RUNTIME_ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+pub(crate) const DEFAULT_HARDENED_RUNTIME_ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -30,6 +32,7 @@ pub(super) const DEFAULT_HARDENED_RUNTIME_ENTITLEMENTS: &str = r#"<?xml version=
 
 /// Returns `true` when macOS signing is enabled and no custom entitlements
 /// plist was supplied by the user.
+#[cfg(test)]
 pub(super) fn needs_default_macos_entitlements(config: &cargo_packager::Config) -> bool {
     config
         .macos
@@ -39,6 +42,7 @@ pub(super) fn needs_default_macos_entitlements(config: &cargo_packager::Config) 
 
 /// Write [`DEFAULT_HARDENED_RUNTIME_ENTITLEMENTS`] into `out_dir` and point
 /// `config.macos.entitlements` at the generated file.
+#[cfg(test)]
 pub(super) fn apply_default_macos_entitlements(
     config: &mut cargo_packager::Config,
     out_dir: &Path,

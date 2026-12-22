@@ -285,7 +285,7 @@ compile ──▶ [post-compile] ──▶ icons ──▶ [pre-bundle] ──�
    - **macOS:** `.icns` via `iconutil` (16–1024px + `@2x` variants), falling back to PNGs if `iconutil` is absent.
    - **Windows:** multi-resolution `.ico` (16, 32, 48, 256px).
    - **Linux:** hicolor PNGs (16, 32, 48, 64, 128, 256, 512px).
-3. **Bundle / Sign / Package:** Maps `ShipConfig` to `cargo_packager::Config` and invokes `cargo_packager::package`, writing artifacts under `<target-dir>/ship/`.
+3. **Bundle / Sign / Package:** Maps `ShipConfig` to `cargo_packager::Config` and writes artifacts under `<target-dir>/ship/`. On macOS, `.app` bundle creation (`Stage::Bundle`, via `cargo-packager`), inside-out `codesign` + `notarytool` / `stapler` signing & notarization (`Stage::Sign`), and `.dmg` packaging + `.dmg` signing/notarization (`Stage::Package`, via `create-dmg` when installed or `hdiutil`) run as distinct stages so `post-bundle` and `post-sign` hooks fire at the exact documented boundaries.
 
 ## Pipeline Hooks
 
@@ -411,6 +411,7 @@ cargo-ship
     ├── src/compile.rs     cargo build orchestration, macOS universal binary (lipo)
     ├── src/icons.rs       Optional PNG → .icns / .ico / hicolor generation + SHA-256 cache
     ├── src/bundler/       ShipConfig → cargo-packager::Config mapping + packaging
+    ├── src/macos/         macOS stage separation: inside-out codesign, notarytool/stapler, and .dmg packaging
     ├── src/windows/       Portable Windows .exe, PE resource embedding (editpe) & signtool
     ├── src/web/           WASM/PWA pipeline (Trunk or wasm-bindgen, wasm-opt, manifest.json, sw.js)
     ├── src/hooks.rs       Stage-transition hook executor

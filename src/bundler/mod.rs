@@ -15,7 +15,7 @@ use linux_fixups::{
     appimage_tools_dir, apply_appimage_apprun_fixup, apply_default_desktop_template,
     needs_appimage, needs_default_desktop_template,
 };
-use macos_fixups::{apply_default_macos_entitlements, needs_default_macos_entitlements};
+pub(crate) use macos_fixups::DEFAULT_HARDENED_RUNTIME_ENTITLEMENTS;
 #[cfg(test)]
 pub(crate) use packager_config::build_packager_config;
 pub(crate) use packager_config::build_packager_config_with_options;
@@ -319,15 +319,12 @@ pub(crate) fn bundle(
             source: e,
         })?;
 
-        // Generate default hardened-runtime entitlements when macOS signing is
-        // enabled and no user entitlements plist was configured.
-        if needs_default_macos_entitlements(&packager_config) {
-            let out_dir = packager_config.out_dir.clone();
-            apply_default_macos_entitlements(&mut packager_config, &out_dir)?;
-            emit_output(
-                progress,
-                "Generated default macOS hardened-runtime entitlements plist",
-            );
+        // On macOS, restrict cargo-packager's bundle stage to creating an
+        // unsigned `.app` bundle only. Code signing/notarization run in
+        // `Stage::Sign` (after `post-bundle` hooks) and `.dmg` creation runs
+        // in `Stage::Package` (after `post-sign` hooks).
+        if platform == Platform::Macos {
+            prepare_macos_bundle_stage_config(&mut packager_config);
         }
 
         // The template is written rather than embedded because cargo-packager
@@ -359,4 +356,19 @@ pub(crate) fn bundle(
     }
 
     Ok(BundleOutput { artifacts, formats })
+}
+
+/// Strip signing/notarization/DMG from a macOS `cargo_packager::Config` so
+/// `Stage::Bundle` produces only the unsigned `.app` bundle.
+///
+/// Signing and notarization execute later in `Stage::Sign` (after `post-bundle`
+/// hooks have had a chance to modify `$SHIP_BUNDLE_PATH`), and `.dmg` creation
+/// executes in `Stage::Package` (after `post-sign` hooks).
+pub(super) fn prepare_macos_bundle_stage_config(config: &mut cargo_packager::Config) {
+    config.formats = Some(vec![cargo_packager::PackageFormat::App]);
+    if let Some(macos) = config.macos.as_mut() {
+        macos.signing_identity = None;
+        macos.notarization_credentials = None;
+        macos.entitlements = None;
+    }
 }

@@ -27,6 +27,7 @@ pub mod error;
 pub(crate) mod hooks;
 pub(crate) mod icons;
 pub mod init;
+pub(crate) mod macos;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod pipeline;

@@ -218,7 +218,8 @@ fn macos_app_builds_without_icon_and_with_spaced_display_name() {
     use std::sync::{Arc, Mutex};
 
     let dir = tempfile::tempdir().expect("create temp dir");
-    let root = dir.path();
+    let root = dir.path().canonicalize().expect("canonicalize temp dir");
+    let root = root.as_path();
     std::fs::create_dir_all(root.join("src")).expect("create src");
     std::fs::write(
         root.join("Cargo.toml"),
@@ -367,7 +368,8 @@ fn pipeline_run_web_honors_cancel_token() {
 #[cfg(target_os = "macos")]
 fn macos_app_from_cargo_metadata_emits_document_and_url_types_in_info_plist() {
     let dir = tempfile::tempdir().expect("create temp dir");
-    let root = dir.path();
+    let root = dir.path().canonicalize().expect("canonicalize temp dir");
+    let root = root.as_path();
     std::fs::create_dir_all(root.join("src")).expect("create src");
     std::fs::write(
         root.join("Cargo.toml"),
@@ -625,7 +627,8 @@ use-trunk = true
 #[cfg(target_os = "macos")]
 fn macos_app_merges_info_plist_inherits_version_and_writes_checksums_to_custom_output_dir() {
     let dir = tempfile::tempdir().expect("create temp dir");
-    let root = dir.path();
+    let root = dir.path().canonicalize().expect("canonicalize temp dir");
+    let root = root.as_path();
     std::fs::create_dir_all(root.join("src")).expect("create src");
     std::fs::create_dir_all(root.join("assets")).expect("create assets");
     std::fs::write(
@@ -730,5 +733,248 @@ background-app = true
         "shasum -c failed:\nstdout: {}\nstderr: {}\nSHA256SUMS.txt:\n{sums_text}",
         String::from_utf8_lossy(&verify.stdout),
         String::from_utf8_lossy(&verify.stderr),
+    );
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn macos_stage_separation_hooks_fire_at_real_bundle_sign_and_package_boundaries() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let root = dir.path().canonicalize().expect("canonicalize temp dir");
+    let root = root.as_path();
+    std::fs::create_dir_all(root.join("src")).expect("create src");
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"stage-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .expect("write Cargo.toml");
+    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+
+    let log_file = root.join("hook-order.log");
+    let log_str = log_file.display().to_string();
+
+    // 1. Ad-hoc signed `.app` build: `post-bundle` modifies the unsigned `.app`
+    // (adding a resource + a Mach-O helper binary), `Stage::Sign` signs the
+    // modified bundle inside-out, `post-sign` verifies the signature, and
+    // `post-package` receives `$SHIP_PACKAGE_PATH`.
+    let signed_cfg: ShipConfig = toml::from_str(&format!(
+        r#"
+[package]
+name = "Stage Demo"
+binary-name = "stage-demo"
+version = "0.1.0"
+identifier = "com.example.stage-demo"
+
+[macos]
+formats = ["app"]
+signing-identity = "-"
+
+[hooks.macos]
+post-bundle = [
+    '''test -d "$SHIP_BUNDLE_PATH" && test ! -e "$SHIP_BUNDLE_PATH/Contents/_CodeSignature" && mkdir -p "$SHIP_BUNDLE_PATH/Contents/Resources" && echo injected > "$SHIP_BUNDLE_PATH/Contents/Resources/from-post-bundle.txt" && cp "$SHIP_BUNDLE_PATH/Contents/MacOS/stage-demo" "$SHIP_BUNDLE_PATH/Contents/MacOS/hook-helper" && echo "post-bundle:$SHIP_BUNDLE_PATH" >> "{log_str}"'''
+]
+post-sign = [
+    '''test -f "$SHIP_BUNDLE_PATH/Contents/_CodeSignature/CodeResources" && codesign --verify --deep --strict "$SHIP_BUNDLE_PATH" && echo "post-sign:$SHIP_BUNDLE_PATH" >> "{log_str}"'''
+]
+post-package = [
+    '''test -d "$SHIP_PACKAGE_PATH" && echo "post-package:$SHIP_PACKAGE_PATH" >> "{log_str}"'''
+]
+"#
+    ))
+    .expect("parse signed config");
+
+    let out_signed = root.join("out-signed");
+    let outputs = ShipPipeline::new(signed_cfg)
+        .project_dir(root)
+        .no_universal(true)
+        .output_dir(&out_signed)
+        .run(Platform::Macos)
+        .expect("ad-hoc signed macOS .app with stage hooks should build");
+
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(outputs[0].format, "App");
+    let app_path = out_signed.join("Stage Demo.app");
+    assert_eq!(outputs[0].path, app_path);
+    assert!(
+        app_path
+            .join("Contents/Resources/from-post-bundle.txt")
+            .is_file()
+    );
+    assert!(app_path.join("Contents/MacOS/hook-helper").is_file());
+
+    let log_text = std::fs::read_to_string(&log_file).expect("read hook log");
+    let lines: Vec<&str> = log_text.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            format!("post-bundle:{}", app_path.display()),
+            format!("post-sign:{}", app_path.display()),
+            format!("post-package:{}", app_path.display()),
+        ],
+        "unexpected hook execution order/env:\n{log_text}"
+    );
+
+    // 2. `--no-sign` skips signing even when `signing-identity` is set.
+    std::fs::remove_file(&log_file).expect("clear log");
+    let no_sign_cfg: ShipConfig = toml::from_str(&format!(
+        r#"
+[package]
+name = "Stage Demo"
+binary-name = "stage-demo"
+version = "0.1.0"
+identifier = "com.example.stage-demo"
+
+[macos]
+formats = ["app"]
+signing-identity = "-"
+
+[hooks.macos]
+post-bundle = ['''echo "post-bundle" >> "{log_str}"''']
+post-sign = ['''test ! -e "$SHIP_BUNDLE_PATH/Contents/_CodeSignature" && echo "post-sign-unsigned" >> "{log_str}"''']
+post-package = ['''echo "post-package" >> "{log_str}"''']
+"#
+    ))
+    .expect("parse no-sign config");
+
+    let out_unsigned = root.join("out-unsigned");
+    let outputs_unsigned = ShipPipeline::new(no_sign_cfg)
+        .project_dir(root)
+        .no_universal(true)
+        .no_sign(true)
+        .output_dir(&out_unsigned)
+        .run(Platform::Macos)
+        .expect("--no-sign macOS .app should build without signing");
+    assert_eq!(outputs_unsigned.len(), 1);
+    let unsigned_log = std::fs::read_to_string(&log_file).expect("read unsigned log");
+    assert_eq!(
+        unsigned_log.lines().collect::<Vec<_>>(),
+        vec!["post-bundle", "post-sign-unsigned", "post-package"]
+    );
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn macos_stage_separation_dmg_wraps_signed_app_after_post_sign_and_cleans_intermediate_app() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let root = dir.path().canonicalize().expect("canonicalize temp dir");
+    let root = root.as_path();
+    std::fs::create_dir_all(root.join("src")).expect("create src");
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"dmg-stage-demo\"\nversion = \"0.2.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .expect("write Cargo.toml");
+    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+
+    let log_file = root.join("dmg-hooks.log");
+    let log_str = log_file.display().to_string();
+
+    // 1. `[app, dmg]` with ad-hoc signing:
+    //    - `post-bundle`: `.app` exists unsigned, no `.dmg` exists yet, injects a file.
+    //    - `post-sign`: `.app` passes `codesign --verify --deep --strict`, STILL no `.dmg` exists yet.
+    //    - `post-package`: `$SHIP_PACKAGE_PATH` is the signed `.dmg`.
+    let out_both = root.join("out-both");
+    let out_both_str = out_both.display().to_string();
+    let both_cfg: ShipConfig = toml::from_str(&format!(
+        r#"
+[package]
+name = "DMG Stage Demo"
+binary-name = "dmg-stage-demo"
+version = "0.2.0"
+identifier = "com.example.dmg-stage-demo"
+
+[macos]
+formats = ["app", "dmg"]
+signing-identity = "-"
+
+[hooks.macos]
+post-bundle = [
+    '''test -d "$SHIP_BUNDLE_PATH" && test ! -e "$SHIP_BUNDLE_PATH/Contents/_CodeSignature" && ! ls "{out_both_str}"/*.dmg >/dev/null 2>&1 && mkdir -p "$SHIP_BUNDLE_PATH/Contents/Resources" && echo "sealed-before-dmg" > "$SHIP_BUNDLE_PATH/Contents/Resources/injected.txt" && echo "post-bundle" >> "{log_str}"'''
+]
+post-sign = [
+    '''codesign --verify --deep --strict "$SHIP_BUNDLE_PATH" && ! ls "{out_both_str}"/*.dmg >/dev/null 2>&1 && echo "post-sign" >> "{log_str}"'''
+]
+post-package = [
+    '''test -f "$SHIP_PACKAGE_PATH" && case "$SHIP_PACKAGE_PATH" in *.dmg) ;; *) exit 1 ;; esac && codesign --verify "$SHIP_PACKAGE_PATH" && echo "post-package:$SHIP_PACKAGE_PATH" >> "{log_str}"'''
+]
+"#
+    ))
+    .expect("parse [app, dmg] config");
+
+    let outputs = ShipPipeline::new(both_cfg)
+        .project_dir(root)
+        .no_universal(true)
+        .output_dir(&out_both)
+        .run(Platform::Macos)
+        .expect("[app, dmg] pipeline should succeed with separated stages");
+
+    assert_eq!(outputs.len(), 2, "expected App + Dmg: {outputs:?}");
+    assert_eq!(outputs[0].format, "App");
+    assert_eq!(outputs[1].format, "Dmg");
+    assert!(outputs[0].path.is_dir());
+    assert!(outputs[1].path.is_file());
+    assert!(outputs[1].size_bytes > 0);
+
+    let log_text = std::fs::read_to_string(&log_file).expect("read dmg hook log");
+    assert_eq!(
+        log_text.lines().collect::<Vec<_>>(),
+        vec![
+            "post-bundle".to_string(),
+            "post-sign".to_string(),
+            format!("post-package:{}", outputs[1].path.display()),
+        ]
+    );
+
+    // 2. `[dmg]`-only: `post-bundle` and `post-sign` still operate on the
+    //    intermediate `.app` at `$SHIP_BUNDLE_PATH`, and `Stage::Package`
+    //    removes the intermediate `.app` after wrapping it into the `.dmg`.
+    std::fs::remove_file(&log_file).expect("clear log");
+    let out_dmg_only = root.join("out-dmg-only");
+    let out_dmg_str = out_dmg_only.display().to_string();
+    let dmg_only_cfg: ShipConfig = toml::from_str(&format!(
+        r#"
+[package]
+name = "DMG Stage Demo"
+binary-name = "dmg-stage-demo"
+version = "0.2.0"
+identifier = "com.example.dmg-stage-demo"
+
+[macos]
+formats = ["dmg"]
+
+[hooks.macos]
+post-bundle = [
+    '''test -d "$SHIP_BUNDLE_PATH" && ! ls "{out_dmg_str}"/*.dmg >/dev/null 2>&1 && echo "post-bundle" >> "{log_str}"'''
+]
+post-sign = [
+    '''test -d "$SHIP_BUNDLE_PATH" && ! ls "{out_dmg_str}"/*.dmg >/dev/null 2>&1 && echo "post-sign" >> "{log_str}"'''
+]
+post-package = [
+    '''test -f "$SHIP_PACKAGE_PATH" && test ! -e "$SHIP_BUNDLE_PATH" && echo "post-package" >> "{log_str}"'''
+]
+"#
+    ))
+    .expect("parse [dmg]-only config");
+
+    let dmg_outputs = ShipPipeline::new(dmg_only_cfg)
+        .project_dir(root)
+        .no_universal(true)
+        .no_sign(true)
+        .output_dir(&out_dmg_only)
+        .run(Platform::Macos)
+        .expect("[dmg]-only pipeline should succeed and remove intermediate .app");
+
+    assert_eq!(dmg_outputs.len(), 1, "expected Dmg only: {dmg_outputs:?}");
+    assert_eq!(dmg_outputs[0].format, "Dmg");
+    assert!(dmg_outputs[0].path.is_file());
+    assert!(
+        !out_dmg_only.join("DMG Stage Demo.app").exists(),
+        "intermediate .app should be removed for [dmg]-only builds"
+    );
+
+    let dmg_log = std::fs::read_to_string(&log_file).expect("read dmg-only log");
+    assert_eq!(
+        dmg_log.lines().collect::<Vec<_>>(),
+        vec!["post-bundle", "post-sign", "post-package"]
     );
 }

@@ -156,3 +156,122 @@ fn write_checksums_hashes_files_and_bundle_dirs_deterministically() {
     let expected_hex = hex::encode(hasher.finalize());
     assert_eq!(lines[2], format!("{expected_hex}  Demo_1.0.0.dmg"));
 }
+
+#[test]
+fn macos_dry_run_reflects_separated_app_sign_and_dmg_stages() {
+    let signed_both: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Demo"
+version = "1.0.0"
+
+[macos]
+formats = ["app", "dmg"]
+signing-identity = "Developer ID Application: Acme"
+api-key-path = "keys/AuthKey.p8"
+api-key-id = "KEY123"
+api-issuer = "00000000-0000-0000-0000-000000000001"
+
+[hooks.macos]
+post-bundle = ["scripts/add-helper.sh"]
+post-sign = ["scripts/verify-sign.sh"]
+post-package = ["scripts/upload.sh"]
+"#,
+    )
+    .unwrap();
+
+    let steps = ShipPipeline::new(signed_both.clone()).dry_run(Platform::Macos);
+    assert_eq!(steps.len(), 5);
+    assert!(
+        steps[2].description.contains(".app"),
+        "{}",
+        steps[2].description
+    );
+    assert!(
+        !steps[2].description.contains(".dmg"),
+        "{}",
+        steps[2].description
+    );
+    assert_eq!(steps[2].hooks_after, vec!["scripts/add-helper.sh"]);
+
+    assert!(
+        steps[3].description.contains("codesign"),
+        "{}",
+        steps[3].description
+    );
+    assert!(
+        steps[3].description.contains("notarytool"),
+        "{}",
+        steps[3].description
+    );
+    assert_eq!(steps[3].hooks_after, vec!["scripts/verify-sign.sh"]);
+
+    assert!(
+        steps[4].description.contains(".dmg"),
+        "{}",
+        steps[4].description
+    );
+    assert!(
+        steps[4].description.contains("signed + notarized"),
+        "{}",
+        steps[4].description
+    );
+    assert_eq!(steps[4].hooks_after, vec!["scripts/upload.sh"]);
+
+    // `--no-sign` disables signing/notarization in both Sign and Package stages.
+    let unsigned_steps = ShipPipeline::new(signed_both)
+        .no_sign(true)
+        .dry_run(Platform::Macos);
+    assert!(unsigned_steps[3].description.contains("--no-sign"));
+    assert!(unsigned_steps[4].description.contains(".dmg"));
+    assert!(!unsigned_steps[4].description.contains("signed"));
+
+    // `.dmg`-only builds an intermediate `.app` in Bundle and removes it in Package.
+    let dmg_only: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Demo"
+version = "1.0.0"
+
+[macos]
+formats = ["dmg"]
+signing-identity = "-"
+"#,
+    )
+    .unwrap();
+    let dmg_steps = ShipPipeline::new(dmg_only).dry_run(Platform::Macos);
+    assert!(
+        dmg_steps[2].description.contains("intermediate"),
+        "{}",
+        dmg_steps[2].description
+    );
+    assert!(
+        dmg_steps[3].description.contains("codesign"),
+        "{}",
+        dmg_steps[3].description
+    );
+    assert!(
+        dmg_steps[4]
+            .description
+            .contains("removes intermediate .app"),
+        "{}",
+        dmg_steps[4].description
+    );
+
+    // `.app`-only skips `.dmg` creation in Package.
+    let app_only: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Demo"
+version = "1.0.0"
+
+[macos]
+formats = ["app"]
+"#,
+    )
+    .unwrap();
+    let app_steps = ShipPipeline::new(app_only).dry_run(Platform::Macos);
+    assert!(app_steps[2].description.contains(".app"));
+    assert!(app_steps[4].description.contains("Finalize macOS .app"));
+    assert!(!app_steps[4].description.contains(".dmg"));
+}

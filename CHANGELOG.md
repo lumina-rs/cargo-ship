@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Separated macOS `.app` bundling, code signing/notarization, and `.dmg` packaging into distinct pipeline stages (`Stage::Bundle` → `post-bundle` → `Stage::Sign` → `post-sign` → `Stage::Package` → `post-package`). Previously `cargo-packager` executed `.app` creation, `codesign`, notarization, and `.dmg` creation in one call inside `Stage::Bundle`, causing `post-bundle` and `post-sign` hooks to run after signing and DMG packaging. `post-bundle` now receives the unsigned `.app` at `SHIP_BUNDLE_PATH` so added helpers/resources/frameworks are sealed by inside-out `codesign`, `post-sign` runs on the signed (and notarized) `.app` before `.dmg` wrapping, `.dmg` creation wraps the final signed `.app` (signing/notarizing the `.dmg` when configured and removing the intermediate `.app` for `formats = ["dmg"]`), and `cargo ship dry-run` accurately describes each separated macOS stage.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added
