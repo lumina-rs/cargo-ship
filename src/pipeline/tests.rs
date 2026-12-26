@@ -275,3 +275,25 @@ formats = ["app"]
     assert!(app_steps[4].description.contains("Finalize macOS .app"));
     assert!(!app_steps[4].description.contains(".dmg"));
 }
+
+#[test]
+fn pipeline_include_legal_notices_override_updates_effective_config() {
+    let base: ShipConfig =
+        toml::from_str("[package]\nname = \"demo\"\nversion = \"1.0.0\"\n").unwrap();
+    let default_eff = ShipPipeline::new(base.clone())
+        .effective_config(Platform::Macos)
+        .unwrap();
+    assert!(default_eff.include_legal_notices());
+
+    let disabled_eff = ShipPipeline::new(base.clone())
+        .include_legal_notices(false)
+        .effective_config(Platform::Macos)
+        .unwrap();
+    assert!(!disabled_eff.include_legal_notices());
+
+    let reenabled_eff = ShipPipeline::new(disabled_eff)
+        .include_legal_notices(true)
+        .effective_config(Platform::Web)
+        .unwrap();
+    assert!(reenabled_eff.include_legal_notices());
+}

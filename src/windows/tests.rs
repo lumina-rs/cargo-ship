@@ -132,3 +132,80 @@ fn find_signtool_in_kits_dir_picks_newest_sdk_version() {
     let found = find_signtool_in_kits_dir(dir.path(), "x64").unwrap();
     assert_eq!(found, new.join("signtool.exe"));
 }
+
+#[test]
+fn package_portable_exe_copies_discovered_legal_notices_and_respects_opt_out() {
+    let project_dir = tempfile::tempdir().unwrap();
+    let out_dir = tempfile::tempdir().unwrap();
+    let fake_bin = project_dir.path().join("demo.exe");
+    fs::write(&fake_bin, b"stub-exe").unwrap();
+    fs::write(
+        project_dir.path().join("THIRD_PARTY_NOTICES.md"),
+        "Inter font OFL notice",
+    )
+    .unwrap();
+    fs::write(project_dir.path().join("LICENSE-MIT"), "MIT License").unwrap();
+    fs::create_dir(project_dir.path().join("NOTICE")).unwrap();
+
+    // Disable PE embedding so this test runs cross-platform without a PE fixture.
+    let cfg: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Demo App"
+binary-name = "demo"
+version = "1.0.0"
+
+[windows]
+formats = ["exe"]
+
+[windows.exe]
+embed-icon = false
+embed-manifest = false
+embed-version-info = false
+"#,
+    )
+    .unwrap();
+
+    let exe_path = package_portable_exe(
+        &cfg,
+        &fake_bin,
+        &[],
+        project_dir.path(),
+        Some(out_dir.path()),
+        &None,
+    )
+    .unwrap();
+
+    assert_eq!(exe_path, out_dir.path().join("Demo App.exe"));
+    assert_eq!(
+        fs::read_to_string(out_dir.path().join("THIRD_PARTY_NOTICES.md")).unwrap(),
+        "Inter font OFL notice"
+    );
+    assert_eq!(
+        fs::read_to_string(out_dir.path().join("LICENSE-MIT")).unwrap(),
+        "MIT License"
+    );
+    assert!(!out_dir.path().join("NOTICE").exists());
+
+    // Opting out skips copying legal notices.
+    let out_opt_out = tempfile::tempdir().unwrap();
+    let mut cfg_opt_out = cfg;
+    cfg_opt_out.assets = Some(crate::config::AssetConfig {
+        include_legal_notices: false,
+        ..Default::default()
+    });
+
+    package_portable_exe(
+        &cfg_opt_out,
+        &fake_bin,
+        &[],
+        project_dir.path(),
+        Some(out_opt_out.path()),
+        &None,
+    )
+    .unwrap();
+
+    assert!(out_opt_out.path().join("Demo App.exe").is_file());
+    assert!(!out_opt_out.path().join("THIRD_PARTY_NOTICES.md").exists());
+    assert!(!out_opt_out.path().join("LICENSE-MIT").exists());
+}

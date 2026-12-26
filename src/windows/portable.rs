@@ -7,7 +7,7 @@ use editpe::types::{FixedFileInfo, VersionU16, VersionU32};
 use editpe::{Image, VersionInfo, VersionStringTable};
 
 use crate::compile;
-use crate::config::{PortableExeConfig, ShipConfig, resolve_project_path};
+use crate::config::{PortableExeConfig, ShipConfig, copy_legal_notice_files, resolve_project_path};
 use crate::error::ShipError;
 use crate::process::{ProgressCallback, emit_output};
 
@@ -294,6 +294,10 @@ pub(crate) fn package_portable_exe(
         project_dir,
         progress,
     )?;
+
+    if config.include_legal_notices() {
+        copy_legal_notice_files(project_dir, &out_dir, true, progress)?;
+    }
 
     Ok(dest_path)
 }

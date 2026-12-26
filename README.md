@@ -215,6 +215,8 @@ optimize = true
 [assets]
 # Additional files to include in the bundle
 # files = ["assets/themes/*.theme.toml", "assets/fonts/"]
+# Auto-bundle root LICENSE*, NOTICE*, and THIRD_PARTY_NOTICES* files (default: true)
+# include-legal-notices = true
 
 [[file-associations]]
 extensions = ["myapp"]
@@ -285,7 +287,7 @@ compile ──▶ [post-compile] ──▶ icons ──▶ [pre-bundle] ──�
    - **macOS:** `.icns` via `iconutil` (16–1024px + `@2x` variants), falling back to PNGs if `iconutil` is absent.
    - **Windows:** multi-resolution `.ico` (16, 32, 48, 256px).
    - **Linux:** hicolor PNGs (16, 32, 48, 64, 128, 256, 512px).
-3. **Bundle / Sign / Package:** Maps `ShipConfig` to `cargo_packager::Config` and writes artifacts under `<target-dir>/ship/`. On macOS, `.app` bundle creation (`Stage::Bundle`, via `cargo-packager`), inside-out `codesign` + `notarytool` / `stapler` signing & notarization (`Stage::Sign`), and `.dmg` packaging + `.dmg` signing/notarization (`Stage::Package`, via `create-dmg` when installed or `hdiutil`) run as distinct stages so `post-bundle` and `post-sign` hooks fire at the exact documented boundaries.
+3. **Bundle / Sign / Package:** Maps `ShipConfig` to `cargo_packager::Config` and writes artifacts under `<target-dir>/ship/`. Standard root legal/notice files (`LICENSE*`, `NOTICE*`, `THIRD_PARTY_NOTICES*`) in `project_dir` are auto-discovered and bundled into desktop packages (deduplicated against `[assets].files`), copied alongside portable Windows `.exe` outputs, and copied into Web/PWA output directories before service-worker precaching (opt out with `[assets] include-legal-notices = false`). On macOS, `.app` bundle creation (`Stage::Bundle`, via `cargo-packager`), inside-out `codesign` + `notarytool` / `stapler` signing & notarization (`Stage::Sign`), and `.dmg` packaging + `.dmg` signing/notarization (`Stage::Package`, via `create-dmg` when installed or `hdiutil`) run as distinct stages so `post-bundle` and `post-sign` hooks fire at the exact documented boundaries.
 
 ## Pipeline Hooks
 

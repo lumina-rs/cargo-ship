@@ -359,6 +359,7 @@ fn compile_web_respects_pre_cancelled_token() {
 
 #[test]
 fn assemble_pwa_writes_manifest_service_worker_and_copies_icons() {
+    let project_dir = tempfile::tempdir().expect("create project dir");
     let dist = tempfile::tempdir().expect("create dist dir");
     let icons_src = tempfile::tempdir().expect("create icons src dir");
 
@@ -392,6 +393,7 @@ service-worker = true
 
     let total_size = assemble_pwa(
         &cfg,
+        project_dir.path(),
         dist.path(),
         &[icon_192, icon_512, missing_favicon],
         &None,
@@ -426,4 +428,69 @@ service-worker = true
         .sum();
     assert_eq!(total_size, expected_size);
     assert!(total_size > 0);
+}
+
+#[test]
+fn assemble_pwa_copies_legal_notices_without_clobbering_trunk_files() {
+    let project_dir = tempfile::tempdir().expect("project dir");
+    let dist = tempfile::tempdir().expect("dist dir");
+
+    std::fs::write(
+        project_dir.path().join("THIRD_PARTY_NOTICES.md"),
+        "root third-party notices",
+    )
+    .unwrap();
+    std::fs::write(project_dir.path().join("LICENSE-MIT"), "root MIT license").unwrap();
+    // Pre-existing file placed in dist_dir by Trunk must be preserved.
+    std::fs::write(dist.path().join("LICENSE-MIT"), "trunk customized license").unwrap();
+    std::fs::write(dist.path().join("index.html"), "<!DOCTYPE html>").unwrap();
+
+    let cfg = parse_config(
+        r#"
+[package]
+name = "WebNotices"
+binary-name = "web-notices"
+version = "0.2.0"
+
+[web]
+service-worker = true
+"#,
+    );
+
+    let size = assemble_pwa(&cfg, project_dir.path(), dist.path(), &[], &None)
+        .expect("assemble_pwa should succeed");
+
+    assert_eq!(
+        std::fs::read_to_string(dist.path().join("THIRD_PARTY_NOTICES.md")).unwrap(),
+        "root third-party notices"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dist.path().join("LICENSE-MIT")).unwrap(),
+        "trunk customized license"
+    );
+
+    let sw = std::fs::read_to_string(dist.path().join("sw.js")).unwrap();
+    assert!(sw.contains(r#""./THIRD_PARTY_NOTICES.md""#));
+    assert!(sw.contains(r#""./LICENSE-MIT""#));
+    assert!(size > 0);
+
+    // Opting out skips copying root legal notices.
+    let dist_opt_out = tempfile::tempdir().expect("dist opt-out");
+    std::fs::write(dist_opt_out.path().join("index.html"), "<!DOCTYPE html>").unwrap();
+    let mut cfg_opt_out = cfg;
+    cfg_opt_out.assets = Some(crate::config::AssetConfig {
+        include_legal_notices: false,
+        ..Default::default()
+    });
+
+    assemble_pwa(
+        &cfg_opt_out,
+        project_dir.path(),
+        dist_opt_out.path(),
+        &[],
+        &None,
+    )
+    .expect("assemble_pwa opt-out should succeed");
+    assert!(!dist_opt_out.path().join("THIRD_PARTY_NOTICES.md").exists());
+    assert!(!dist_opt_out.path().join("LICENSE-MIT").exists());
 }

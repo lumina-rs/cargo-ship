@@ -1171,3 +1171,109 @@ api-issuer = "00000000-0000-0000-0000-000000000001"
     );
     assert!(macos.background_app);
 }
+
+#[test]
+fn build_packager_config_bundles_and_dedupes_discovered_legal_notices() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("THIRD_PARTY_NOTICES.md"), "notices").unwrap();
+    std::fs::write(dir.path().join("LICENSE-MIT"), "mit").unwrap();
+    std::fs::write(dir.path().join("NOTICE"), "notice").unwrap();
+    std::fs::create_dir(dir.path().join("LICENSE")).unwrap();
+
+    // Auto-discovery populates resources when [assets] is omitted.
+    let base_cfg: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "NoticeApp"
+binary-name = "notice-app"
+version = "1.0.0"
+identifier = "com.example.notice-app"
+"#,
+    )
+    .unwrap();
+
+    let cfg = build_packager_config_with_options(
+        &base_cfg,
+        Platform::Macos,
+        Path::new("/tmp/target/release/notice-app"),
+        &[],
+        "aarch64-apple-darwin",
+        dir.path(),
+        &BundleOptions::default(),
+    )
+    .unwrap();
+
+    let targets: Vec<String> = cfg
+        .resources
+        .expect("discovered legal notices should populate resources")
+        .into_iter()
+        .map(|r| match r {
+            cargo_packager::config::Resource::Mapped { src, target } => {
+                assert_eq!(PathBuf::from(&src), dir.path().join(&target));
+                target.to_string_lossy().into_owned()
+            }
+            other => panic!("expected Mapped, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        vec!["LICENSE-MIT", "NOTICE", "THIRD_PARTY_NOTICES.md"]
+    );
+
+    // Explicit [assets].files listing THIRD_PARTY_NOTICES.md or ./LICENSE-MIT must deduplicate.
+    let mut with_explicit = base_cfg.clone();
+    with_explicit.assets = Some(crate::config::AssetConfig {
+        files: vec![
+            "THIRD_PARTY_NOTICES.md".to_string(),
+            "./LICENSE-MIT".to_string(),
+        ],
+        ..Default::default()
+    });
+
+    let dedup_cfg = build_packager_config_with_options(
+        &with_explicit,
+        Platform::Linux,
+        Path::new("/tmp/target/release/notice-app"),
+        &[],
+        "x86_64-unknown-linux-gnu",
+        dir.path(),
+        &BundleOptions::default(),
+    )
+    .unwrap();
+
+    let dedup_targets: Vec<String> = dedup_cfg
+        .resources
+        .expect("merged resources")
+        .into_iter()
+        .map(|r| match r {
+            cargo_packager::config::Resource::Mapped { target, .. } => {
+                target.to_string_lossy().into_owned()
+            }
+            cargo_packager::config::Resource::Single(s) => s,
+            other => panic!("unexpected Resource variant: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        dedup_targets,
+        vec!["THIRD_PARTY_NOTICES.md", "LICENSE-MIT", "NOTICE"]
+    );
+
+    // Opting out omits auto-discovered legal files.
+    let mut opted_out = base_cfg;
+    opted_out.assets = Some(crate::config::AssetConfig {
+        include_legal_notices: false,
+        ..Default::default()
+    });
+
+    let opted_out_cfg = build_packager_config_with_options(
+        &opted_out,
+        Platform::Macos,
+        Path::new("/tmp/target/release/notice-app"),
+        &[],
+        "aarch64-apple-darwin",
+        dir.path(),
+        &BundleOptions::default(),
+    )
+    .unwrap();
+    assert!(opted_out_cfg.resources.is_none());
+}

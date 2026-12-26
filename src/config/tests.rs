@@ -1120,3 +1120,101 @@ tap = "acme/homebrew-tap"
         Some("acme/homebrew-tap")
     );
 }
+
+#[test]
+fn discover_legal_notice_files_finds_standard_regular_files_in_sorted_order() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("THIRD_PARTY_NOTICES.md"), "notices").unwrap();
+    std::fs::write(dir.path().join("LICENSE-MIT"), "mit").unwrap();
+    std::fs::write(dir.path().join("LICENSE-APACHE"), "apache").unwrap();
+    std::fs::write(dir.path().join("NOTICE"), "notice").unwrap();
+    // Non-matching files and directories named like legal files must be ignored.
+    std::fs::write(dir.path().join("README.md"), "readme").unwrap();
+    std::fs::create_dir(dir.path().join("LICENSE")).unwrap();
+
+    let found = discover_legal_notice_files(dir.path());
+    let names: Vec<&str> = found
+        .iter()
+        .map(|p| p.file_name().unwrap().to_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "LICENSE-APACHE",
+            "LICENSE-MIT",
+            "NOTICE",
+            "THIRD_PARTY_NOTICES.md",
+        ]
+    );
+
+    // Absent directory returns empty list rather than failing.
+    assert!(discover_legal_notice_files(&dir.path().join("does-not-exist")).is_empty());
+}
+
+#[test]
+fn discover_legal_notice_files_dedupes_explicit_asset_entries() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("THIRD_PARTY_NOTICES.md"), "notices").unwrap();
+    std::fs::write(dir.path().join("LICENSE-MIT"), "mit").unwrap();
+    std::fs::write(dir.path().join("NOTICE.txt"), "notice").unwrap();
+
+    let explicit = vec![
+        "THIRD_PARTY_NOTICES.md".to_string(),
+        "./LICENSE-MIT".to_string(),
+        "assets/logo.png".to_string(),
+    ];
+    let deduped = discover_legal_notice_files_deduped(dir.path(), &explicit);
+    assert_eq!(deduped, vec![dir.path().join("NOTICE.txt")]);
+
+    let explicit_windows_rel = vec![r".\THIRD_PARTY_NOTICES.md".to_string()];
+    let deduped_win = discover_legal_notice_files_deduped(dir.path(), &explicit_windows_rel);
+    let names_win: Vec<&str> = deduped_win
+        .iter()
+        .map(|p| p.file_name().unwrap().to_str().unwrap())
+        .collect();
+    assert_eq!(names_win, vec!["LICENSE-MIT", "NOTICE.txt"]);
+
+    let abs_notice = dir
+        .path()
+        .join("THIRD_PARTY_NOTICES.md")
+        .to_string_lossy()
+        .into_owned();
+    let deduped_abs = discover_legal_notice_files_deduped(dir.path(), &[abs_notice]);
+    assert!(
+        !deduped_abs
+            .iter()
+            .any(|p| p.file_name().and_then(|n| n.to_str()) == Some("THIRD_PARTY_NOTICES.md"))
+    );
+}
+
+#[test]
+fn assets_include_legal_notices_defaults_true_and_supports_opt_out() {
+    let default_cfg: ShipConfig = toml::from_str(MINIMAL_TOML).expect("parse minimal");
+    assert!(default_cfg.include_legal_notices());
+
+    let implicit_assets: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[assets]
+files = ["data/config.json"]
+"#,
+    )
+    .expect("parse assets without include-legal-notices");
+    assert!(implicit_assets.include_legal_notices());
+
+    let opted_out: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[assets]
+include-legal-notices = false
+"#,
+    )
+    .expect("parse assets opt-out");
+    assert!(!opted_out.include_legal_notices());
+}

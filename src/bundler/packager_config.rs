@@ -6,8 +6,8 @@ use super::{
 };
 use crate::compile;
 use crate::config::{
-    BundleTypeRole, DeepLinkProtocol, FileAssociation, Platform, ShipConfig, env_non_empty,
-    resolve_project_path,
+    BundleTypeRole, DeepLinkProtocol, FileAssociation, Platform, ShipConfig,
+    discover_legal_notice_files_deduped, env_non_empty, resolve_project_path,
 };
 use crate::error::ShipError;
 use std::collections::{BTreeMap, HashMap};
@@ -75,18 +75,7 @@ pub(crate) fn build_packager_config_with_options(
         .filter_map(|p| p.to_str().map(String::from))
         .collect();
 
-    let resources = config.assets.as_ref().and_then(|a| {
-        if a.files.is_empty() {
-            None
-        } else {
-            Some(
-                a.files
-                    .iter()
-                    .map(|f| cargo_packager::config::Resource::Single(f.clone()))
-                    .collect::<Vec<_>>(),
-            )
-        }
-    });
+    let resources = build_resources(config, project_dir);
 
     let mut packager_config = cargo_packager::Config::default();
     packager_config.product_name = pkg.name.clone();
@@ -139,6 +128,54 @@ pub(crate) fn build_packager_config_with_options(
     }
 
     Ok(packager_config)
+}
+
+/// Resolve explicit `[assets].files` against `project_dir` and append any
+/// auto-discovered root legal/notice files not already covered by explicit
+/// entries.
+///
+/// Regular files are passed as `Resource::Mapped` so `cargo-packager` copies
+/// them directly without running `glob::glob` (which resolves relative to
+/// process CWD and treats `[`/`]` in directory names as glob patterns).
+fn build_resources(
+    config: &ShipConfig,
+    project_dir: &Path,
+) -> Option<Vec<cargo_packager::config::Resource>> {
+    let explicit_files: &[String] = config
+        .assets
+        .as_ref()
+        .map(|a| a.files.as_slice())
+        .unwrap_or(&[]);
+
+    let mut resources = Vec::new();
+    for entry in explicit_files {
+        let resolved = resolve_project_path(project_dir, Path::new(entry));
+        let resolved_str = resolved.to_string_lossy().into_owned();
+        if resolved.is_file()
+            && let Some(name) = resolved.file_name().and_then(|n| n.to_str())
+        {
+            resources.push(cargo_packager::config::Resource::Mapped {
+                src: resolved_str,
+                target: PathBuf::from(name),
+            });
+        } else {
+            resources.push(cargo_packager::config::Resource::Single(resolved_str));
+        }
+    }
+
+    if config.include_legal_notices() {
+        for notice_path in discover_legal_notice_files_deduped(project_dir, explicit_files) {
+            let Some(name) = notice_path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            resources.push(cargo_packager::config::Resource::Mapped {
+                src: notice_path.to_string_lossy().into_owned(),
+                target: PathBuf::from(name),
+            });
+        }
+    }
+
+    (!resources.is_empty()).then_some(resources)
 }
 
 /// Convert a `BTreeMap` of extra package files to the `HashMap` cargo-packager

@@ -8,6 +8,7 @@ mod associations;
 mod cargo_metadata;
 mod distribute;
 mod hooks;
+mod legal;
 mod platform;
 mod validate;
 
@@ -22,6 +23,8 @@ pub(crate) use hooks::HookEnv;
 pub use hooks::{
     HookStage, HooksConfig, PlatformHooks, validate_all_hook_paths, validate_hook_path,
 };
+pub use legal::{STANDARD_LEGAL_NOTICE_FILES, discover_legal_notice_files};
+pub(crate) use legal::{copy_legal_notice_files, discover_legal_notice_files_deduped};
 pub use platform::{
     AppImageConfig, DebConfig, DmgConfig, DmgPosition, DmgSize, LinuxConfig, MacosConfig,
     NsisConfig, PacmanConfig, PortableExeConfig, WebConfig, WindowsConfig, WixConfig,
@@ -270,13 +273,32 @@ pub struct IconConfig {
 }
 
 /// Asset file mappings.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct AssetConfig {
     /// File glob patterns to include as resources.
     #[serde(default)]
     pub files: Vec<String>,
+
+    /// Automatically discover and bundle standard root legal/notice files
+    /// (see [`STANDARD_LEGAL_NOTICE_FILES`]) from the project directory
+    /// (default: `true`).
+    #[serde(default = "default_true")]
+    pub include_legal_notices: bool,
+}
+
+impl Default for AssetConfig {
+    fn default() -> Self {
+        Self {
+            files: Vec::new(),
+            include_legal_notices: true,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// The target platform being built.
@@ -477,6 +499,14 @@ impl ShipConfig {
     /// Validate `[[file-associations]]` and `[[deep-link-protocols]]` entries.
     pub fn validate_associations(&self) -> Result<(), ShipError> {
         associations::validate_associations(&self.file_associations, &self.deep_link_protocols)
+    }
+
+    /// Returns whether standard root legal/notice files in `project_dir` should
+    /// be auto-discovered and bundled into distributable artifacts.
+    ///
+    /// Defaults to `true` unless `[assets].include-legal-notices = false`.
+    pub fn include_legal_notices(&self) -> bool {
+        self.assets.as_ref().is_none_or(|a| a.include_legal_notices)
     }
 
     /// The formats to build for `platform`.

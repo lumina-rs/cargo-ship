@@ -1,6 +1,6 @@
 //! PWA metadata (`manifest.json`), bootstrap `index.html`, and service worker (`sw.js`) assembly.
 
-use crate::config::ShipConfig;
+use crate::config::{ShipConfig, copy_legal_notice_files};
 use crate::error::ShipError;
 use crate::process::{ProgressCallback, emit_output};
 use std::collections::BTreeSet;
@@ -14,11 +14,14 @@ const WEB_ICON_NAMES: &[&str] = &["icon-192.png", "icon-512.png", "favicon-32.pn
 /// Assemble PWA metadata and assets inside `dist_dir`.
 ///
 /// Copies any generated web icons (`icon-192.png`, `icon-512.png`, `favicon-32.png`)
-/// into `dist_dir`, writes `manifest.json`, optionally generates a cache-first
-/// service worker (`sw.js`) when `[web].service-worker = true`, and returns the
-/// recursive total size in bytes of all files in `dist_dir`.
+/// and auto-discovered root legal/notice files from `project_dir` (without
+/// overwriting files already placed by Trunk) into `dist_dir`, writes
+/// `manifest.json`, optionally generates a cache-first service worker (`sw.js`)
+/// when `[web].service-worker = true`, and returns the recursive total size in
+/// bytes of all files in `dist_dir`.
 pub(crate) fn assemble_pwa(
     config: &ShipConfig,
+    project_dir: &Path,
     dist_dir: &Path,
     icon_paths: &[PathBuf],
     progress: &Option<ProgressCallback>,
@@ -52,6 +55,10 @@ pub(crate) fn assemble_pwa(
     }
     if copied_icons.contains("icon-512.png") {
         manifest_icons.push(("icon-512.png", "512x512"));
+    }
+
+    if config.include_legal_notices() {
+        copy_legal_notice_files(project_dir, dist_dir, false, progress)?;
     }
 
     let manifest_json = render_manifest_json(config, &manifest_icons);

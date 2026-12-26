@@ -71,6 +71,7 @@ pub struct ShipPipeline {
     target: Option<String>,
     output_dir: Option<PathBuf>,
     checksums: bool,
+    include_legal_notices: Option<bool>,
 }
 
 impl ShipPipeline {
@@ -91,6 +92,7 @@ impl ShipPipeline {
             target: None,
             output_dir: None,
             checksums: false,
+            include_legal_notices: None,
         }
     }
 
@@ -184,6 +186,15 @@ impl ShipPipeline {
         self
     }
 
+    /// Override whether standard root legal/notice files in `project_dir`
+    /// (`LICENSE*`, `NOTICE*`, `THIRD_PARTY_NOTICES*`) are automatically bundled
+    /// alongside packaged artifacts (defaults to `[assets].include-legal-notices`,
+    /// which is `true`).
+    pub fn include_legal_notices(mut self, include: bool) -> Self {
+        self.include_legal_notices = Some(include);
+        self
+    }
+
     fn effective_config(&self, platform: Platform) -> Result<ShipConfig, ShipError> {
         let mut cfg = self.config.clone();
         if self.no_universal {
@@ -209,6 +220,9 @@ impl ShipPipeline {
                     });
                 }
             }
+        }
+        if let Some(include) = self.include_legal_notices {
+            cfg.assets.get_or_insert_default().include_legal_notices = include;
         }
         Ok(cfg)
     }
@@ -445,7 +459,8 @@ impl ShipPipeline {
         };
         self.run_stage(Stage::Bundle, bundle_msg, || match compiled {
             CompiledTarget::Web(dist_dir) => {
-                let size_bytes = web::assemble_pwa(config, &dist_dir, icon_paths, &self.progress)?;
+                let size_bytes =
+                    web::assemble_pwa(config, project_dir, &dist_dir, icon_paths, &self.progress)?;
                 Ok(vec![BundledArtifact {
                     path: dist_dir,
                     format: "web".into(),
