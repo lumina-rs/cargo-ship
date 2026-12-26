@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-26
+
 ### Added
 - Automatic discovery and bundling of standard root legal and third-party notice files (`LICENSE`, `LICENSE.md`, `LICENSE.txt`, `LICENSE-APACHE`, `LICENSE-MIT`, `NOTICE`, `NOTICE.md`, `NOTICE.txt`, `THIRD_PARTY_NOTICES`, `THIRD_PARTY_NOTICES.md`, `THIRD_PARTY_NOTICES.txt`) across desktop bundles (`.app`/`.dmg`, `.deb`, AppImage, Pacman, NSIS, WiX — deduplicated against explicit `[assets].files`), Windows portable `.exe` output directories, and Web/PWA `dist` outputs (copied before service-worker precaching without overwriting Trunk-copied files), with opt-out via `[assets].include-legal-notices = false` or `ShipPipeline::include_legal_notices(false)`, plus `cargo_ship::config::{STANDARD_LEGAL_NOTICE_FILES, discover_legal_notice_files}`.
 
