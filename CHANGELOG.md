@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-27
+
 ### Added
 - Pure-Rust Linux `.rpm` packaging (`formats = ["rpm"]` or `[linux] formats = ["deb", "rpm"]`) backed by the `rpm` crate with zero external `rpmbuild` or CLI tool requirements: adds `[linux.rpm]` (`RpmConfig`: `package-name`, `release`, `epoch`, `summary`, `group`, `vendor`, `compression`, `requires` overriding `[linux].dependencies`, `provides`, `conflicts`, `obsoletes`, `recommends`, `suggests`, `desktop-template`, `files`, `%config(noreplace)` `config-files`, and `%pre`/`%post`/`%preun`/`%postun` scriptlets), automatic SemVer prerelease (`-` → `~`) version normalization, target-triple architecture mapping, `StartupNotify=true` `.desktop` entries with `MimeType=` / `%F` / `%U` associations, hicolor PNG icons, `/usr/lib/<binary>` assets, `%license` root legal notices in `/usr/share/licenses/<pkg>/`, `SOURCE_DATE_EPOCH` reproducible timestamps, and `target/ship/*.rpm` staging in `cargo ship ci github` / `gitlab`.
 
