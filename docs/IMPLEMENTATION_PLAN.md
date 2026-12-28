@@ -201,9 +201,10 @@ builds Debian archives in pure Rust, so this needs no `dpkg` on the host.
 **Goal**: Formats beyond what cargo-packager provides.
 
 ### Phase 6.1: .rpm
-- [ ] **cargo-generate-rpm integration**: Use as a library or invoke as CLI to produce `.rpm` from the compiled binary and assets
-- [ ] **Config mapping**: Map version, dependencies, file permissions from Ship.toml
-- [ ] **Tests**: Verify rpm spec/config construction
+**Status**: Complete — pure-Rust `.rpm` verified end-to-end on Linux
+- [x] **Pure-Rust `rpm` integration (`src/linux/rpm.rs`)**: Build `.rpm` packages natively in pure Rust using `rpm 0.30` (`payload` + `gzip-compression`, zero external `rpmbuild`/CLI tools required) from the compiled binary, `.desktop` entry (`StartupNotify=true` + file associations/deep links), hicolor icons, `[assets].files`, `%license` legal notices, `[linux.rpm].files`, and `%config(noreplace)` `[linux.rpm].config-files`
+- [x] **Config mapping**: `[linux.rpm]` (`RpmConfig`) with SemVer prerelease (`~`) normalization, target-triple arch mapping, versioned/rich dependency parsing, scriptlets, `SOURCE_DATE_EPOCH` reproducible builds, fail-fast pre-compile validation, and `*.rpm` staging in `cargo ship ci github` / `gitlab`
+- [x] **Tests**: Unit tests (`src/linux/tests.rs`, `src/config/tests.rs`, `src/bundler/tests.rs`, `src/ci/tests.rs`, `src/preflight.rs`) plus end-to-end Linux compilation + `rpm::Package::open` payload & header verification (`tests/linux_package_test.rs`)
 
 ### Phase 6.2: Flatpak
 - [ ] **Manifest generation**: Generate `flatpak.yml` via minijinja template with runtime, SDK, permissions, build commands

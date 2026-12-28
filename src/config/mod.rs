@@ -27,7 +27,7 @@ pub use legal::{STANDARD_LEGAL_NOTICE_FILES, discover_legal_notice_files};
 pub(crate) use legal::{copy_legal_notice_files, discover_legal_notice_files_deduped};
 pub use platform::{
     AppImageConfig, DebConfig, DmgConfig, DmgPosition, DmgSize, LinuxConfig, MacosConfig,
-    NsisConfig, PacmanConfig, PortableExeConfig, WebConfig, WindowsConfig, WixConfig,
+    NsisConfig, PacmanConfig, PortableExeConfig, RpmConfig, WebConfig, WindowsConfig, WixConfig,
 };
 pub use validate::{ConfigWarning, validate_config};
 
@@ -309,7 +309,7 @@ pub enum Platform {
     Macos,
     /// Windows (portable .exe, NSIS, MSI)
     Windows,
-    /// Linux (.deb, AppImage, Pacman)
+    /// Linux (.deb, AppImage, Pacman, .rpm)
     Linux,
     /// Web/WASM (PWA)
     Web,
@@ -342,7 +342,7 @@ impl Platform {
         match self {
             Platform::Macos => &["app", "dmg"],
             Platform::Windows => &["exe", "nsis", "wix", "msi"],
-            Platform::Linux => &["deb", "appimage", "pacman"],
+            Platform::Linux => &["deb", "appimage", "pacman", "rpm"],
             Platform::Web => &[],
         }
     }

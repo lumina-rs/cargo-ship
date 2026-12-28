@@ -53,6 +53,11 @@ image = { version = "0.25", default-features = false, features = ["png", "ico"] 
 # Windows PE resource embedding (portable .exe icon, manifest, version info)
 editpe = { version = "0.2", default-features = false, features = ["std"] }
 
+# Pure-Rust Linux .rpm packaging (zero external rpmbuild/CLI tools required).
+# `default-features = false` drops OpenPGP/chrono/C compressors and uses
+# pure-Rust gzip (flate2/zlib-rs) alongside `payload`.
+rpm = { version = "0.30", default-features = false, features = ["payload", "gzip-compression"] }
+
 # Logging for the CLI binary (`default-features = false` drops regex + jiff)
 env_logger = { version = "0.11", default-features = false, features = ["auto-color"], optional = true }
 

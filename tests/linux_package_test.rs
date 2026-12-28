@@ -504,7 +504,7 @@ fn package_formats_naming_no_linux_format_is_rejected() {
         "unhelpful error: {message}"
     );
     assert!(
-        message.contains("deb, appimage, pacman"),
+        message.contains("deb, appimage, pacman, rpm"),
         "error should list the valid formats: {message}"
     );
 }
@@ -604,4 +604,283 @@ schemes = ["ship-meta"]
         desktop.contains("MimeType=text/markdown;x-scheme-handler/ship-meta;"),
         "missing MimeType line:\n{desktop}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// End-to-end pure-Rust .rpm tests
+// ---------------------------------------------------------------------------
+
+struct RpmArchive {
+    pkg: rpm::Package,
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+impl RpmArchive {
+    fn read(path: &Path) -> Self {
+        let pkg = rpm::Package::open(path)
+            .unwrap_or_else(|e| panic!("failed to open {}: {e}", path.display()));
+        let mut files = BTreeMap::new();
+        for entry in pkg.files().expect("read RPM payload") {
+            let file = entry.expect("read RPM file entry");
+            if let Some(bytes) = file.content() {
+                files.insert(file.metadata.path().display().to_string(), bytes.to_vec());
+            }
+        }
+        Self { pkg, files }
+    }
+
+    fn has(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+
+    fn text(&self, path: &str) -> String {
+        let bytes = self.files.get(path).unwrap_or_else(|| {
+            panic!(
+                "{path} not in .rpm; has: {:?}",
+                self.files.keys().collect::<Vec<_>>()
+            )
+        });
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+#[test]
+fn rpm_contains_binary_desktop_entry_icons_assets_and_licenses() {
+    let fixture = Fixture::new(
+        "ship-rpm-demo",
+        "[assets]\n\
+         files = [\"assets/hello.txt\"]\n\
+         \n\
+         [linux]\n\
+         formats = [\"rpm\"]\n\
+         dependencies = [\"glibc >= 2.34\", \"libgcc\"]\n\
+         category = \"Development\"\n\
+         \n\
+         [linux.rpm]\n\
+         release = \"1.fc41\"\n\
+         vendor = \"Example Org\"\n\
+         provides = [\"ship-rpm-demo-cli\"]\n\
+         conflicts = [\"ship-rpm-legacy\"]\n",
+    );
+    std::fs::write(fixture.path().join("assets/hello.txt"), "hello asset\n").expect("write asset");
+    std::fs::write(fixture.path().join("LICENSE-MIT"), "MIT License\n").expect("write license");
+
+    let artifacts = fixture.ship().expect("pipeline should produce an .rpm");
+    assert_eq!(artifacts.len(), 1, "expected exactly one artifact");
+
+    let rpm_path = &artifacts[0];
+    assert_eq!(
+        rpm_path.extension().and_then(|e| e.to_str()),
+        Some("rpm"),
+        "artifact should be an .rpm, got {}",
+        rpm_path.display()
+    );
+
+    let archive = RpmArchive::read(rpm_path);
+    assert_eq!(archive.pkg.metadata.get_name().unwrap(), "ship-rpm-demo");
+    assert_eq!(archive.pkg.metadata.get_version().unwrap(), "0.3.1");
+    assert_eq!(archive.pkg.metadata.get_release().unwrap(), "1.fc41");
+    assert_eq!(archive.pkg.metadata.get_vendor().unwrap(), "Example Org");
+    assert_eq!(
+        archive.pkg.metadata.get_url().unwrap(),
+        "https://example.com"
+    );
+    assert_eq!(archive.pkg.metadata.get_packager().unwrap(), "Test Author");
+
+    let requires: Vec<String> = archive
+        .pkg
+        .metadata
+        .get_requires()
+        .unwrap()
+        .into_iter()
+        .map(|d| d.to_string())
+        .collect();
+    assert!(
+        requires.iter().any(|d| d == "glibc >= 2.34"),
+        "{requires:?}"
+    );
+    assert!(requires.iter().any(|d| d == "libgcc"), "{requires:?}");
+
+    let provides: Vec<String> = archive
+        .pkg
+        .metadata
+        .get_provides()
+        .unwrap()
+        .into_iter()
+        .map(|d| d.to_string())
+        .collect();
+    assert!(
+        provides.iter().any(|d| d == "ship-rpm-demo-cli"),
+        "{provides:?}"
+    );
+
+    let conflicts: Vec<String> = archive
+        .pkg
+        .metadata
+        .get_conflicts()
+        .unwrap()
+        .into_iter()
+        .map(|d| d.to_string())
+        .collect();
+    assert!(
+        conflicts.iter().any(|d| d == "ship-rpm-legacy"),
+        "{conflicts:?}"
+    );
+
+    // Compiled ELF binary at /usr/bin/<name> with 0755 permissions.
+    assert!(archive.has("/usr/bin/ship-rpm-demo"));
+    let bin_bytes = archive.files.get("/usr/bin/ship-rpm-demo").unwrap();
+    assert_eq!(&bin_bytes[0..4], b"\x7fELF", "expected compiled ELF binary");
+    let entries = archive.pkg.metadata.get_file_entries().unwrap();
+    let bin_entry = entries
+        .iter()
+        .find(|e| e.path() == Path::new("/usr/bin/ship-rpm-demo"))
+        .expect("binary file entry");
+    assert_eq!(bin_entry.mode().permissions(), 0o755);
+
+    // Desktop entry with StartupNotify and freedesktop category.
+    let desktop = archive.text("/usr/share/applications/ship-rpm-demo.desktop");
+    assert!(desktop.contains("StartupNotify=true"), "{desktop}");
+    assert!(desktop.contains("Categories=Development;"), "{desktop}");
+    assert!(desktop.contains("Exec=ship-rpm-demo"), "{desktop}");
+    assert!(desktop.contains("Icon=ship-rpm-demo"), "{desktop}");
+
+    // All seven hicolor icon sizes.
+    for size in [16, 32, 48, 64, 128, 256, 512] {
+        let icon_path = format!("/usr/share/icons/hicolor/{size}x{size}/apps/ship-rpm-demo.png");
+        assert!(archive.has(&icon_path), "missing {icon_path}");
+    }
+
+    // Explicit asset and %license legal notice.
+    assert_eq!(
+        archive.text("/usr/lib/ship-rpm-demo/hello.txt"),
+        "hello asset\n"
+    );
+    assert_eq!(
+        archive.text("/usr/share/licenses/ship-rpm-demo/LICENSE-MIT"),
+        "MIT License\n"
+    );
+    let license_entry = entries
+        .iter()
+        .find(|e| e.path() == Path::new("/usr/share/licenses/ship-rpm-demo/LICENSE-MIT"))
+        .expect("license file entry");
+    assert!(license_entry.flags().contains(rpm::FileFlags::LICENSE));
+}
+
+#[test]
+fn rpm_cli_tool_suppresses_desktop_entry_and_builds_without_icon() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).expect("create src");
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"ship-rpm-cli\"\nversion = \"0.2.0-beta.1\"\nedition = \"2024\"\nlicense = \"Apache-2.0\"\n\n[workspace]\n",
+    )
+    .expect("write Cargo.toml");
+    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+
+    let cfg: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "ship-rpm-cli"
+version = "0.2.0-beta.1"
+license = "Apache-2.0"
+
+[linux]
+formats = ["rpm"]
+desktop-entry = false
+"#,
+    )
+    .expect("parse ShipConfig");
+
+    let outputs = ShipPipeline::new(cfg)
+        .project_dir(root)
+        .checksums(true)
+        .run(Platform::Linux)
+        .expect("iconless CLI .rpm should build");
+
+    assert_eq!(outputs.len(), 2, "expected .rpm + SHA256SUMS.txt");
+    assert_eq!(outputs[0].format, "Rpm");
+    assert_eq!(outputs[1].format, "sha256sums");
+
+    let archive = RpmArchive::read(&outputs[0].path);
+    assert_eq!(archive.pkg.metadata.get_version().unwrap(), "0.2.0~beta.1");
+    assert_eq!(archive.pkg.metadata.get_license().unwrap(), "Apache-2.0");
+    assert!(archive.has("/usr/bin/ship-rpm-cli"));
+    assert!(!archive.has("/usr/share/applications/ship-rpm-cli.desktop"));
+
+    let sums = std::fs::read_to_string(&outputs[1].path).expect("read SHA256SUMS.txt");
+    assert!(
+        sums.contains("ship-rpm-cli-0.2.0~beta.1-1."),
+        "RPM filename missing from SHA256SUMS.txt:\n{sums}"
+    );
+}
+
+#[test]
+fn deb_and_rpm_build_together_from_cargo_metadata_with_associations() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).expect("create src");
+    std::fs::write(
+        root.join("Cargo.toml"),
+        r#"[package]
+name = "ship-dual-linux"
+version = "0.5.0"
+edition = "2024"
+description = "Dual deb+rpm test"
+license = "MIT OR Apache-2.0"
+
+[workspace]
+
+[package.metadata.ship]
+name = "Dual Linux"
+identifier = "com.example.ship-dual-linux"
+
+[package.metadata.ship.linux]
+formats = ["deb", "rpm"]
+category = "Utility"
+
+[[package.metadata.ship.file-associations]]
+extensions = ["dual"]
+mime-type = "application/x-dual"
+
+[[package.metadata.ship.deep-link-protocols]]
+schemes = ["dual-app"]
+"#,
+    )
+    .expect("write Cargo.toml");
+    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+
+    let config = ShipConfig::load_from_dir(root).expect("load [package.metadata.ship]");
+    let outputs = ShipPipeline::new(config)
+        .project_dir(root)
+        .run(Platform::Linux)
+        .expect("pipeline should produce both .deb and .rpm");
+
+    assert_eq!(outputs.len(), 2, "expected .rpm and .deb: {outputs:?}");
+    let rpm_out = outputs
+        .iter()
+        .find(|o| o.path.extension().and_then(|e| e.to_str()) == Some("rpm"))
+        .expect("missing .rpm artifact");
+    let deb_out = outputs
+        .iter()
+        .find(|o| o.path.extension().and_then(|e| e.to_str()) == Some("deb"))
+        .expect("missing .deb artifact");
+
+    let rpm_archive = RpmArchive::read(&rpm_out.path);
+    let rpm_desktop = rpm_archive.text("/usr/share/applications/ship-dual-linux.desktop");
+    assert!(rpm_desktop.contains("StartupNotify=true"), "{rpm_desktop}");
+    assert!(rpm_desktop.contains("Name=Dual Linux"), "{rpm_desktop}");
+    assert!(
+        rpm_desktop.contains("Exec=ship-dual-linux %U"),
+        "{rpm_desktop}"
+    );
+    assert!(
+        rpm_desktop.contains("MimeType=application/x-dual;x-scheme-handler/dual-app;"),
+        "{rpm_desktop}"
+    );
+
+    let deb_archive = Deb::read(&deb_out.path);
+    assert!(deb_archive.has("usr/bin/ship-dual-linux"));
+    assert!(deb_archive.has("usr/share/applications/ship-dual-linux.desktop"));
 }

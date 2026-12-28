@@ -1218,3 +1218,88 @@ include-legal-notices = false
     .expect("parse assets opt-out");
     assert!(!opted_out.include_legal_notices());
 }
+
+#[test]
+fn rpm_config_round_trips_and_rejects_unknown_keys() {
+    let toml_str = r#"
+[package]
+name = "My App"
+binary-name = "my-app"
+version = "1.2.3"
+formats = ["app", "dmg", "deb", "rpm"]
+
+[linux]
+dependencies = ["glibc"]
+category = "Development"
+
+[linux.rpm]
+package-name = "my-app"
+release = "1.fc41"
+epoch = 2
+summary = "Short RPM summary"
+group = "Development/Tools"
+vendor = "Acme"
+compression = "gzip"
+requires = ["glibc >= 2.34"]
+provides = ["my-app-cli"]
+conflicts = ["my-app-legacy"]
+obsoletes = ["old-my-app"]
+recommends = ["xdg-utils"]
+suggests = ["bash-completion"]
+desktop-template = "assets/app.desktop"
+pre-install-script = "echo pre"
+post-install-script = "echo post"
+pre-uninstall-script = "echo preun"
+post-uninstall-script = "echo postun"
+
+[linux.rpm.files]
+"docs/guide.txt" = "/usr/share/doc/my-app/guide.txt"
+
+[linux.rpm.config-files]
+"etc/my-app.toml" = "/etc/my-app/config.toml"
+"#;
+
+    let cfg: ShipConfig = toml::from_str(toml_str).expect("parse full [linux.rpm] config");
+    assert_eq!(
+        cfg.formats_for(Platform::Linux).unwrap(),
+        vec!["deb", "rpm"]
+    );
+    assert_eq!(
+        cfg.formats_for(Platform::Macos).unwrap(),
+        vec!["app", "dmg"]
+    );
+
+    let rpm = cfg
+        .linux
+        .as_ref()
+        .and_then(|l| l.rpm.as_ref())
+        .expect("[linux.rpm] parsed");
+    assert_eq!(rpm.package_name.as_deref(), Some("my-app"));
+    assert_eq!(rpm.release.as_deref(), Some("1.fc41"));
+    assert_eq!(rpm.epoch, Some(2));
+    assert_eq!(rpm.requires, vec!["glibc >= 2.34"]);
+    assert_eq!(
+        rpm.config_files.get("etc/my-app.toml").map(String::as_str),
+        Some("/etc/my-app/config.toml")
+    );
+
+    // TOML round-trip preserves [linux.rpm].
+    let serialized = toml::to_string(&cfg).expect("serialize ShipConfig");
+    let reparsed: ShipConfig = toml::from_str(&serialized).expect("reparse ShipConfig");
+    assert_eq!(
+        reparsed.linux.unwrap().rpm.unwrap().release.as_deref(),
+        Some("1.fc41")
+    );
+
+    // Unknown key under [linux.rpm] fails loudly (deny_unknown_fields).
+    let bad = r#"
+[package]
+name = "demo"
+version = "1.0.0"
+
+[linux.rpm]
+package_name = "demo"
+"#;
+    let err = toml::from_str::<ShipConfig>(bad).unwrap_err();
+    assert!(err.to_string().contains("package_name"), "got: {err}");
+}

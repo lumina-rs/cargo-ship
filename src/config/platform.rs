@@ -340,21 +340,22 @@ pub struct WixConfig {
 /// Linux-specific configuration.
 ///
 /// `dependencies` and `category` apply to every Linux format. The
-/// `[linux.deb]`, `[linux.appimage]` and `[linux.pacman]` sub-tables carry
-/// options that only one format understands.
+/// `[linux.deb]`, `[linux.appimage]`, `[linux.pacman]`, and `[linux.rpm]`
+/// sub-tables carry options that only one format understands.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct LinuxConfig {
-    /// Package formats to produce (e.g. `["deb", "appimage"]`).
+    /// Package formats to produce (e.g. `["deb", "rpm", "appimage"]`).
     ///
     /// When set, this overrides `package.formats` for Linux builds.
     #[serde(default)]
     pub formats: Vec<String>,
 
-    /// Runtime package dependencies, shared by the deb and pacman formats.
+    /// Runtime package dependencies, shared by the deb, pacman, and rpm formats.
     ///
-    /// Either format can override this with its own `depends` list.
+    /// Each format can override this with its own dependency list
+    /// (`[linux.deb].depends`, `[linux.pacman].depends`, `[linux.rpm].requires`).
     #[serde(default)]
     pub dependencies: Vec<String>,
 
@@ -383,6 +384,10 @@ pub struct LinuxConfig {
     /// Pacman-specific options.
     #[serde(default)]
     pub pacman: Option<PacmanConfig>,
+
+    /// RPM-specific options (`[linux.rpm]`).
+    #[serde(default)]
+    pub rpm: Option<RpmConfig>,
 }
 
 impl Default for LinuxConfig {
@@ -395,6 +400,7 @@ impl Default for LinuxConfig {
             deb: None,
             appimage: None,
             pacman: None,
+            rpm: None,
         }
     }
 }
@@ -497,6 +503,104 @@ pub struct PacmanConfig {
     /// destination path inside the package.
     #[serde(default)]
     pub files: BTreeMap<String, String>,
+}
+
+/// RPM package options (`[linux.rpm]`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RpmConfig {
+    /// RPM `Name` header field (defaults to a sanitized slug of `binary-name`
+    /// or `package.name`).
+    #[serde(default)]
+    pub package_name: Option<String>,
+
+    /// RPM `Release` tag (defaults to `"1"`, e.g. `"1.fc41"`, `"2.el9"`).
+    #[serde(default)]
+    pub release: Option<String>,
+
+    /// Optional RPM `Epoch` tag (omitted when unset).
+    #[serde(default)]
+    pub epoch: Option<u32>,
+
+    /// Single-line RPM `Summary` tag (defaults to the first non-empty line of
+    /// `package.description`, or `package.name`).
+    #[serde(default)]
+    pub summary: Option<String>,
+
+    /// Optional legacy RPM `Group` tag (e.g. `"Development/Tools"`).
+    #[serde(default)]
+    pub group: Option<String>,
+
+    /// Optional RPM `Vendor` tag.
+    #[serde(default)]
+    pub vendor: Option<String>,
+
+    /// Payload compression algorithm: `"gzip"` (default) or `"none"`.
+    #[serde(default)]
+    pub compression: Option<String>,
+
+    /// Runtime dependencies (`Requires`), overriding [`LinuxConfig::dependencies`].
+    ///
+    /// Entries accept a bare package/capability name (`"glibc"`) or a versioned
+    /// comparison (`"glibc >= 2.34"`, `"libfoo = 1.0"`, `"bar < 2.0"`).
+    #[serde(default)]
+    pub requires: Vec<String>,
+
+    /// Additional capabilities or package names this package provides (`Provides`).
+    #[serde(default)]
+    pub provides: Vec<String>,
+
+    /// Packages or capabilities that conflict with this package (`Conflicts`).
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+
+    /// Obsolete packages superseded by this package (`Obsoletes`).
+    #[serde(default)]
+    pub obsoletes: Vec<String>,
+
+    /// Weak recommended dependencies (`Recommends`).
+    #[serde(default)]
+    pub recommends: Vec<String>,
+
+    /// Weak suggested dependencies (`Suggests`).
+    #[serde(default)]
+    pub suggests: Vec<String>,
+
+    /// Path to a custom `.desktop` entry template (resolved relative to
+    /// `project_dir`).
+    ///
+    /// Supports the same `categories`, `comment`, `exec`, `exec_arg`, `icon`,
+    /// `name`, and `mime_type` variables as `[linux.deb].desktop-template`.
+    #[serde(default)]
+    pub desktop_template: Option<PathBuf>,
+
+    /// Extra files to place in the RPM, mapping source path (relative to
+    /// `project_dir`) to the destination path inside the RPM.
+    #[serde(default)]
+    pub files: BTreeMap<String, String>,
+
+    /// Configuration files marked `%config(noreplace)` inside the RPM, mapping
+    /// source path (relative to `project_dir`) to the destination path inside
+    /// the RPM (e.g. `"/etc/my-app/config.toml"`).
+    #[serde(default)]
+    pub config_files: BTreeMap<String, String>,
+
+    /// Optional `%pre` scriptlet executed before installation.
+    #[serde(default)]
+    pub pre_install_script: Option<String>,
+
+    /// Optional `%post` scriptlet executed after installation.
+    #[serde(default)]
+    pub post_install_script: Option<String>,
+
+    /// Optional `%preun` scriptlet executed before uninstallation.
+    #[serde(default)]
+    pub pre_uninstall_script: Option<String>,
+
+    /// Optional `%postun` scriptlet executed after uninstallation.
+    #[serde(default)]
+    pub post_uninstall_script: Option<String>,
 }
 
 /// Web/WASM-specific configuration.

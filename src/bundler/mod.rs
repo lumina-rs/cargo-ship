@@ -11,6 +11,7 @@ mod tests;
 use crate::config::{Platform, ShipConfig};
 use crate::error::ShipError;
 use crate::process::{ProgressCallback, emit_output};
+pub(crate) use linux_fixups::DESKTOP_ENTRY_TEMPLATE;
 use linux_fixups::{
     appimage_tools_dir, apply_appimage_apprun_fixup, apply_default_desktop_template,
     needs_appimage, needs_default_desktop_template,
@@ -41,8 +42,9 @@ pub(crate) struct BundleOutput {
 
 /// Map a `Ship.toml` format string to `cargo-packager`'s `PackageFormat`.
 ///
-/// Note: `"exe"` (portable Windows executable) is handled directly by
-/// [`crate::windows::package_portable_exe`] rather than `cargo-packager`.
+/// Note: `"exe"` (portable Windows executable) and `"rpm"` (pure-Rust Linux
+/// RPM package) are handled directly by [`crate::windows::package_portable_exe`]
+/// and [`crate::linux::package_rpm`] rather than `cargo-packager`.
 pub(super) fn parse_format(s: &str) -> Result<cargo_packager::PackageFormat, ShipError> {
     match s.to_lowercase().as_str() {
         "app" => Ok(cargo_packager::PackageFormat::App),
@@ -70,6 +72,20 @@ pub(super) fn split_windows_formats(requested: &[String]) -> (bool, Vec<String>)
         }
     }
     (wants_exe, packager)
+}
+
+/// Partition Linux requested formats into `(wants_rpm, packager_formats)`.
+pub(super) fn split_linux_formats(requested: &[String]) -> (bool, Vec<String>) {
+    let mut wants_rpm = false;
+    let mut packager = Vec::new();
+    for fmt in requested {
+        if fmt.eq_ignore_ascii_case("rpm") {
+            wants_rpm = true;
+        } else {
+            packager.push(fmt.clone());
+        }
+    }
+    (wants_rpm, packager)
 }
 
 pub(super) fn parse_nsis_compression(
@@ -174,7 +190,7 @@ fn category_str(config: &ShipConfig, platform: Platform) -> Option<&str> {
 ///
 /// A category that does not parse is an error: it used to be dropped
 /// silently, which shipped a `.desktop` entry with an empty `Categories=`.
-pub(super) fn category_for(
+pub(crate) fn category_for(
     config: &ShipConfig,
     platform: Platform,
 ) -> Result<Option<cargo_packager::config::AppCategory>, ShipError> {
@@ -213,12 +229,18 @@ pub(crate) fn validate_for_with_options(
     }
     let requested = config.formats_for(platform)?;
     for format in &requested {
-        if platform == Platform::Windows && format.eq_ignore_ascii_case("exe") {
+        if (platform == Platform::Windows && format.eq_ignore_ascii_case("exe"))
+            || (platform == Platform::Linux && format.eq_ignore_ascii_case("rpm"))
+        {
             continue;
         }
         parse_format(format)?;
     }
     if platform == Platform::Linux {
+        let (wants_rpm, _) = split_linux_formats(&requested);
+        if wants_rpm || config.linux.as_ref().and_then(|l| l.rpm.as_ref()).is_some() {
+            crate::linux::validate_rpm_config(config)?;
+        }
         // cargo-packager's Linux platform default includes AppImage, and its
         // AppImage bundler hard-requires a square icon. Reject missing icons
         // here rather than after paying for a full release build.
@@ -227,7 +249,7 @@ pub(crate) fn validate_for_with_options(
             let message = if explicit_appimage {
                 "AppImage packaging requires an application icon; set [icons].source to a square PNG (1024x1024 recommended)"
             } else {
-                "Linux default formats include AppImage, which requires an application icon; set [icons].source to a square PNG (1024x1024 recommended), or set [linux].formats (e.g. [\"deb\"])"
+                "Linux default formats include AppImage, which requires an application icon; set [icons].source to a square PNG (1024x1024 recommended), or set [linux].formats (e.g. [\"deb\"] or [\"rpm\"])"
             };
             return Err(ShipError::Config {
                 message: message.into(),
@@ -278,27 +300,49 @@ pub(crate) fn bundle(
     let mut artifacts = Vec::new();
     let mut formats = Vec::new();
 
-    // Handle portable Windows `.exe` directly without invoking cargo-packager.
-    let run_packager = if platform == Platform::Windows {
-        let requested = config.formats_for(platform)?;
-        let (wants_exe, packager_formats) = split_windows_formats(&requested);
-        if wants_exe {
-            let exe_path = crate::windows::package_portable_exe(
-                config,
-                binary_path,
-                icon_paths,
-                project_dir,
-                options.out_dir.as_deref(),
-                progress,
-            )?;
-            artifacts.push(exe_path);
-            formats.push("exe".to_string());
+    // Handle formats built natively outside cargo-packager (portable Windows
+    // `.exe` and pure-Rust Linux `.rpm`).
+    let run_packager = match platform {
+        Platform::Windows => {
+            let requested = config.formats_for(platform)?;
+            let (wants_exe, packager_formats) = split_windows_formats(&requested);
+            if wants_exe {
+                let exe_path = crate::windows::package_portable_exe(
+                    config,
+                    binary_path,
+                    icon_paths,
+                    project_dir,
+                    options.out_dir.as_deref(),
+                    progress,
+                )?;
+                artifacts.push(exe_path);
+                formats.push("exe".to_string());
+            }
+            // Invoke cargo-packager if installer formats were explicitly requested,
+            // or if no formats were specified at all (platform default).
+            requested.is_empty() || !packager_formats.is_empty()
         }
-        // Invoke cargo-packager if installer formats were explicitly requested,
-        // or if no formats were specified at all (platform default).
-        requested.is_empty() || !packager_formats.is_empty()
-    } else {
-        true
+        Platform::Linux => {
+            let requested = config.formats_for(platform)?;
+            let (wants_rpm, packager_formats) = split_linux_formats(&requested);
+            if wants_rpm {
+                let rpm_path = crate::linux::package_rpm(
+                    config,
+                    binary_path,
+                    icon_paths,
+                    target_triple,
+                    project_dir,
+                    options.out_dir.as_deref(),
+                    progress,
+                )?;
+                artifacts.push(rpm_path);
+                formats.push("Rpm".to_string());
+            }
+            // Invoke cargo-packager if .deb/AppImage/pacman formats were requested,
+            // or if no formats were specified at all (platform default).
+            requested.is_empty() || !packager_formats.is_empty()
+        }
+        _ => true,
     };
 
     if run_packager {

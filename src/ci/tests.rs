@@ -492,3 +492,33 @@ tap = "acme/homebrew-tap"
     };
     assert!(render_workflow(CiProvider::GitHub, None, &bad_opts).is_err());
 }
+
+#[test]
+fn github_and_gitlab_workflows_stage_rpm_artifacts_without_appimage_env_when_rpm_only() {
+    let cfg: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "fedora-tool"
+version = "1.0.0"
+
+[linux]
+formats = ["rpm"]
+"#,
+    )
+    .unwrap();
+
+    let opts = CiOptions {
+        platforms: vec![Platform::Linux],
+        ..Default::default()
+    };
+
+    let gh = render_workflow(CiProvider::GitHub, Some(&cfg), &opts).unwrap();
+    assert_valid_yaml(&gh);
+    assert!(gh.contains("target/ship/*.rpm"), "{gh}");
+    assert!(!gh.contains("APPIMAGE_EXTRACT_AND_RUN"), "{gh}");
+
+    let gl = render_workflow(CiProvider::GitLab, Some(&cfg), &opts).unwrap();
+    assert_valid_yaml(&gl);
+    assert!(gl.contains("target/ship/*.rpm"), "{gl}");
+    assert!(!gl.contains("APPIMAGE_EXTRACT_AND_RUN"), "{gl}");
+}

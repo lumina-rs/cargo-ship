@@ -2,7 +2,9 @@
 //!
 //! `cargo-ship` orchestrates the full pipeline from `cargo build` to a
 //! distributable artifact. Platform-specific bundling (.app, .dmg, NSIS, MSI,
-//! .deb, AppImage) is delegated to [`cargo-packager`]. This crate adds:
+//! .deb, AppImage, Pacman) is delegated to [`cargo-packager`], while pure-Rust
+//! Linux `.rpm` packages (`rpm`) and portable Windows `.exe` outputs (`editpe`)
+//! are built natively. This crate adds:
 //!
 //! - **Pipeline orchestration**: compile → icons → bundle → sign → package
 //! - **Pipeline hooks**: user-defined scripts at each stage transition (post-compile, pre-bundle, post-bundle, post-sign, post-package) — the "post-build.rs" that cargo doesn't have
@@ -27,6 +29,7 @@ pub mod error;
 pub(crate) mod hooks;
 pub(crate) mod icons;
 pub mod init;
+pub(crate) mod linux;
 pub(crate) mod macos;
 #[cfg(feature = "mcp")]
 pub mod mcp;

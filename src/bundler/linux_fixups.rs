@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 /// binary name too, so the two already agree; a hardcoded value would only
 /// help an application that overrides its id, and would then be wrong for
 /// every application that does not.
-pub(super) const DESKTOP_ENTRY_TEMPLATE: &str = r#"[Desktop Entry]
+pub(crate) const DESKTOP_ENTRY_TEMPLATE: &str = r#"[Desktop Entry]
 Categories={{categories}}
 {{#if comment}}
 Comment={{comment}}

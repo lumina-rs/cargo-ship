@@ -2,7 +2,7 @@
 
 use super::{
     BundleOptions, category_for, parse_format, parse_nsis_compression, parse_nsis_install_mode,
-    split_windows_formats,
+    split_linux_formats, split_windows_formats,
 };
 use crate::compile;
 use crate::config::{
@@ -52,12 +52,13 @@ pub(crate) fn build_packager_config_with_options(
         .clone()
         .unwrap_or_else(|| compile::target_dir(project_dir).join("ship"));
 
-    // On Windows, `"exe"` is handled outside cargo-packager, so strip it here.
+    // On Windows (`"exe"`) and Linux (`"rpm"`), native-packaged formats are
+    // handled outside cargo-packager, so strip them here.
     let requested = config.formats_for(platform)?;
-    let packager_requested = if platform == Platform::Windows {
-        split_windows_formats(&requested).1
-    } else {
-        requested
+    let packager_requested = match platform {
+        Platform::Windows => split_windows_formats(&requested).1,
+        Platform::Linux => split_linux_formats(&requested).1,
+        _ => requested,
     };
     let formats = if packager_requested.is_empty() {
         None // let cargo-packager use platform defaults

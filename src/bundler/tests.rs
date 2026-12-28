@@ -1277,3 +1277,67 @@ identifier = "com.example.notice-app"
     .unwrap();
     assert!(opted_out_cfg.resources.is_none());
 }
+
+#[test]
+fn linux_rpm_validates_without_icon_and_strips_rpm_from_packager_config() {
+    let rpm_only: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Rpm Tool"
+binary-name = "rpm-tool"
+version = "1.0.0"
+
+[linux]
+formats = ["rpm"]
+"#,
+    )
+    .unwrap();
+
+    // RPM does not require an icon (unlike AppImage).
+    assert!(validate_for(&rpm_only, Platform::Linux).is_ok());
+
+    // Combined deb + rpm passes only Deb to cargo-packager.
+    let deb_and_rpm: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Rpm Tool"
+binary-name = "rpm-tool"
+version = "1.0.0"
+
+[linux]
+formats = ["deb", "rpm"]
+"#,
+    )
+    .unwrap();
+    assert!(validate_for(&deb_and_rpm, Platform::Linux).is_ok());
+
+    let cfg = build_packager_config(
+        &deb_and_rpm,
+        Platform::Linux,
+        Path::new("/tmp/target/release/rpm-tool"),
+        &[],
+        "x86_64-unknown-linux-gnu",
+        Path::new("/tmp/project"),
+    )
+    .unwrap();
+    assert_eq!(cfg.formats, Some(vec![cargo_packager::PackageFormat::Deb]));
+
+    // Invalid [linux.rpm] settings fail fast in validate_for before compilation.
+    let bad_rpm: ShipConfig = toml::from_str(
+        r#"
+[package]
+name = "Rpm Tool"
+binary-name = "rpm-tool"
+version = "1.0.0"
+
+[linux]
+formats = ["rpm"]
+
+[linux.rpm]
+compression = "bzip99"
+"#,
+    )
+    .unwrap();
+    let err = validate_for(&bad_rpm, Platform::Linux).unwrap_err();
+    assert!(err.to_string().contains("compression"), "got: {err}");
+}

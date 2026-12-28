@@ -134,7 +134,7 @@ build:linux:
     - cargo ship build --platform linux
     - |
       mkdir -p ship-artifacts
-      for f in target/ship/*.deb target/ship/*.AppImage target/ship/*.pkg.tar.*; do
+      for f in target/ship/*.deb target/ship/*.rpm target/ship/*.AppImage target/ship/*.pkg.tar.*; do
         [ -e "$f" ] && cp "$f" ship-artifacts/
       done
       if [ -z "$(ls -A ship-artifacts)" ]; then

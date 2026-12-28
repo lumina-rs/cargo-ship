@@ -205,7 +205,7 @@ jobs:
         if spec.has(Platform::Linux) {
             out.push_str(
                 r#"            linux)
-              for f in target/ship/*.deb target/ship/*.AppImage target/ship/*.pkg.tar.*; do
+              for f in target/ship/*.deb target/ship/*.rpm target/ship/*.AppImage target/ship/*.pkg.tar.*; do
                 cp "$f" ship-artifacts/
               done
               ;;

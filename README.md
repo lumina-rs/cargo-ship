@@ -18,7 +18,7 @@ cargo ship build
     ↓
 ┌───────────────────────────────────────────────────────────┐
 │  macOS:    MyApp.app, MyApp.dmg (universal via lipo)      │
-│  Linux:    myapp.deb, MyApp.AppImage, pacman              │
+│  Linux:    myapp.deb, myapp.rpm, MyApp.AppImage, pacman   │
 │  Windows:  MyApp.exe (portable), NSIS / WiX MSI           │
 │  Web:      target/ship/web/ (Trunk / wasm-bindgen + PWA)  │
 └───────────────────────────────────────────────────────────┘
@@ -45,14 +45,15 @@ The bundling engine is [cargo-packager](https://github.com/crabnebula-dev/cargo-
 | Programmatic library API for build tools | Bundler only | Yes |
 | WASM / PWA target | No | Yes (Trunk or wasm-bindgen + PWA) |
 | Portable Windows `.exe` (icon, manifest, version info) | No | Yes (`editpe` + `signtool`) |
-| `.rpm`, Flatpak | No | Planned |
+| Linux `.rpm` (Fedora / RHEL / openSUSE) | No | Yes (pure Rust via `rpm`) |
+| Flatpak | No | Planned |
 | CI workflow template generation (`cargo ship ci github \| gitlab`) + Homebrew Cask | No | Yes |
 
 If `cargo-packager` alone covers your needs, use it directly — it's excellent. `cargo-ship` wraps it to provide the full pipeline from source to distributable artifact.
 
 ## Platform Status
 
-- **Linux (`.deb`, AppImage, pacman):** verified end-to-end (pure-Rust `.deb` packaging, hicolor icons, `.desktop` entry with `StartupNotify=true`, AppImage with automatic `AppRun` `0755` permission fixup).
+- **Linux (`.deb`, `.rpm`, AppImage, pacman):** verified end-to-end (pure-Rust `.deb` and `.rpm` packaging with zero external `dpkg`/`rpmbuild` tools, hicolor icons, `.desktop` entry with `StartupNotify=true`, `%license` notice files, `%config(noreplace)` config files, and AppImage with automatic `AppRun` `0755` permission fixup).
 - **macOS (`.app`, `.dmg`, universal binary):** `.app` bundling (including spaced display names via `binary-name`, custom `Info.plist` fragments, `LSUIElement` background apps, and optional icons) verified end-to-end; `.dmg`, `lipo`, codesigning with automatic default hardened-runtime entitlements, Apple ID and App Store Connect API Key notarization, and GitHub Actions ephemeral keychain import + Homebrew Cask publishing are wired through `cargo-packager` and `cargo ship ci github`.
 - **Windows (portable `.exe`, NSIS, WiX MSI):** portable `.exe` verified end-to-end on Windows (stages `<Product>.exe` under `target/ship/`, embeds multi-res `.ico`, PerMonitorV2 DPI-aware + UTF-8 manifest, and `VS_VERSION_INFO` in pure Rust via `editpe`, and supports `signtool.exe` / `.pfx` / custom `sign-command`). Host architecture (`x86_64` / `aarch64`) is auto-detected and overridable with `--target`. NSIS (`[windows.nsis]`) and WiX (`[windows.wix]`) config mapping and automatic `.ico` installer icon wiring are wired through `cargo-packager`.
 - **Web (WASM / PWA):** implemented (`src/web/`) — auto-detects Trunk (`data-trunk` in `index.html`) or runs `cargo build --target wasm32-unknown-unknown` + `wasm-bindgen` + optional `wasm-opt -Oz`, copies web icons, writes `manifest.json`, and optionally emits a cache-first `sw.js`.
@@ -171,8 +172,8 @@ formats = ["exe", "nsis"]
 
 [linux]
 # Overrides package.formats for Linux builds
-formats = ["deb", "appimage", "pacman"]
-# Runtime dependencies, shared by the deb and pacman formats
+formats = ["deb", "rpm", "appimage", "pacman"]
+# Runtime dependencies, shared by the deb, pacman, and rpm formats
 dependencies = ["libc6", "libgcc-s1"]
 # Desktop entry category: a freedesktop name ("Development", "Graphics",
 # "Utility", ...) or any category [macos] accepts
@@ -186,6 +187,29 @@ category = "Utility"
 # depends = ["libc6"]            # overrides [linux].dependencies for deb
 # desktop-template = "assets/app.desktop"
 # package-name = "my-app"
+
+# [linux.rpm]
+# package-name = "my-app"
+# release = "1"                  # e.g. "1.fc41", "2.el9"
+# epoch = 0
+# summary = "A desktop application"
+# vendor = "Your Org"
+# group = "Applications/System"
+# compression = "gzip"           # gzip (default) or none
+# requires = ["glibc >= 2.34"]   # overrides [linux].dependencies for rpm
+# provides = ["my-app-cli"]
+# conflicts = ["my-app-legacy"]
+# obsoletes = ["old-my-app"]
+# recommends = ["xdg-utils"]
+# suggests = ["bash-completion"]
+# desktop-template = "assets/app.desktop"
+# post-install-script = "update-desktop-database /usr/share/applications >/dev/null 2>&1 || :"
+#
+# [linux.rpm.files]
+# "docs/guide.txt" = "/usr/share/doc/my-app/guide.txt"
+#
+# [linux.rpm.config-files]
+# "etc/my-app.toml" = "/etc/my-app/config.toml"
 
 # [linux.appimage]
 # libs = ["libGL.so.1"]
@@ -413,6 +437,7 @@ cargo-ship
     ├── src/compile.rs     cargo build orchestration, macOS universal binary (lipo)
     ├── src/icons.rs       Optional PNG → .icns / .ico / hicolor generation + SHA-256 cache
     ├── src/bundler/       ShipConfig → cargo-packager::Config mapping + packaging
+    ├── src/linux/         Pure-Rust Linux `.rpm` packaging (`rpm` crate)
     ├── src/macos/         macOS stage separation: inside-out codesign, notarytool/stapler, and .dmg packaging
     ├── src/windows/       Portable Windows .exe, PE resource embedding (editpe) & signtool
     ├── src/web/           WASM/PWA pipeline (Trunk or wasm-bindgen, wasm-opt, manifest.json, sw.js)

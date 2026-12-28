@@ -340,7 +340,7 @@ fn check_macos_tools(
 }
 
 fn check_linux_tools(probe: &HostProbe<'_>, formats: &[String], reqs: &mut Vec<Requirement>) {
-    // `.deb` is built in pure Rust by cargo-packager — no external tools required.
+    // `.deb` (cargo-packager) and `.rpm` (rpm) are built in pure Rust — no external tools required.
     if formats.iter().any(|f| f.eq_ignore_ascii_case("pacman")) {
         reqs.push(tool_req(
             probe,
@@ -487,21 +487,18 @@ mod tests {
     }
 
     #[test]
-    fn linux_deb_needs_only_cargo_and_target() {
+    fn linux_deb_and_rpm_need_only_cargo_and_target() {
         let triple = compile::target_triple(Platform::Linux);
         let probe = fake_probe(Platform::Linux, &[triple], &["cargo"]);
-        let cfg: ShipConfig = toml::from_str(
-            r#"
-[package]
-name = "demo"
-version = "0.1.0"
-formats = ["deb"]
-"#,
-        )
-        .unwrap();
-        let report = evaluate(Platform::Linux, Some(&cfg), &probe);
-        assert!(report.buildable, "{report}");
-        assert!(report.summary_reason().is_none());
+        for formats in ["[\"deb\"]", "[\"rpm\"]", "[\"deb\", \"rpm\"]"] {
+            let cfg: ShipConfig = toml::from_str(&format!(
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nformats = {formats}\n"
+            ))
+            .unwrap();
+            let report = evaluate(Platform::Linux, Some(&cfg), &probe);
+            assert!(report.buildable, "{report}");
+            assert!(report.summary_reason().is_none());
+        }
     }
 
     #[test]
